@@ -1,45 +1,55 @@
 import pytest
+import pypdfium2 as pdfium
 from pathlib import Path
-import pypdfium2 as pdfium  # pypdfium2 library for PDF handling
+from unittest.mock import patch, MagicMock, AsyncMock
 from vision_parse.parser import PDFPageConfig, VisionParser
 
 
-# Fixture providing the path to the test PDF file
-@pytest.fixture
-def pdf_path():
-    return Path("tests/Texas-Holdem-Rules.pdf")
+@pytest.fixture(autouse=True, scope="session")
+def mock_ollama_library():
+    """Mocks the entire ollama library for all tests."""
+    mock_ollama = MagicMock()
+
+    # Mock Client
+    mock_client_instance = MagicMock()
+    mock_client_instance.show.return_value = {}
+    mock_client_instance.chat.return_value = {"message": {"content": "mocked response"}}
+    mock_ollama.Client.return_value = mock_client_instance
+
+    # Mock AsyncClient
+    mock_async_client_instance = AsyncMock()
+    mock_async_client_instance.chat.return_value = {"message": {"content": "mocked async response"}}
+    mock_ollama.AsyncClient.return_value = mock_async_client_instance
+
+    with patch.dict('sys.modules', {'ollama': mock_ollama}):
+        yield
 
 
-# Fixture configuring PDF page rendering settings
-@pytest.fixture
-def page_config():
-    return PDFPageConfig(
-        dpi=400,  # High DPI for better image quality
-        color_space="RGB",  # Standard color space for vision models
-        include_annotations=True,  # Include PDF annotations in output
-        preserve_transparency=False,  # Flatten transparency for consistent rendering
-    )
+@pytest.fixture(scope="session")
+def pdf_path() -> Path:
+    """Return the path to the test PDF file."""
+    return Path(__file__).parent / "Texas-Holdem-Rules.pdf"
 
 
-# Fixture initializing the vision-based markdown parser with specific model settings
-@pytest.fixture
-def markdown_parser(page_config):
-    return VisionParser(
+@pytest.fixture(scope="session")
+def pdf_document(pdf_path) -> pdfium.PdfDocument:
+    """Return a PdfDocument object for the test PDF."""
+    return pdfium.PdfDocument(pdf_path)
+
+
+@pytest.fixture(scope="function")
+def page_config() -> PDFPageConfig:
+    """Return a default PDFPageConfig object."""
+    return PDFPageConfig()
+
+
+@pytest.fixture(scope="function")
+def markdown_parser() -> VisionParser:
+    """Return a VisionParser object with default settings."""
+    parser = VisionParser(
+        page_config=PDFPageConfig(dpi=300),
         model_name="llama3.2-vision:11b",
         temperature=0.7,
         top_p=0.7,
-        page_config=page_config,
     )
-
-
-# Fixture handling PDF document lifecycle with proper cleanup
-@pytest.fixture
-def pdf_document(pdf_path):
-    doc = pdfium.PdfDocument(pdf_path)
-    try:
-        yield doc
-    finally:
-        try:
-            doc.close()
-        except Exception:
-            pass
+    return parser

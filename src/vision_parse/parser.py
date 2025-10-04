@@ -26,13 +26,13 @@ class PDFPageConfig(BaseModel):
     preserve_transparency: bool = False  # Control alpha channel in output
 
 
-class UnsupportedFileError(BaseException):
+class UnsupportedFileError(Exception):
     """Custom exception for handling unsupported file errors."""
 
     pass
 
 
-class VisionParserError(BaseException):
+class VisionParserError(Exception):
     """Custom exception for handling Markdown Parser errors."""
 
     pass
