@@ -1,12 +1,9 @@
-.PHONY: lint format test build release tag format-nb
+.PHONY: lint format test build release tag
 
 lint:
 	ruff check . --fix
 
-format-nb:
-	black --ipynb **/**/*.ipynb
-
-format: format-nb
+format:
 	black .
 
 test:

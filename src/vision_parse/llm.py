@@ -77,9 +77,6 @@ class LLM:
         image_mode: Literal["url", "base64", None],
         custom_prompt: Union[str, None],
         detailed_extraction: bool,
-        enable_concurrency: bool,
-        device: Literal["cuda", "mps", None],
-        num_workers: int,
         **kwargs: Any,
     ):
         self.model_name = model_name
@@ -95,9 +92,6 @@ class LLM:
         self.custom_prompt = custom_prompt
         self.detailed_extraction = detailed_extraction
         self.kwargs = kwargs
-        self.enable_concurrency = enable_concurrency
-        self.device = device
-        self.num_workers = num_workers
 
         self.is_azure = bool(
             self.openai_config.get("AZURE_OPENAI_API_KEY")

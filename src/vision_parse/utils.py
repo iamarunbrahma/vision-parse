@@ -241,7 +241,7 @@ class ImageData:
                 raise ImageExtractionError(f"Image processing failed: {str(e)}")
 
 
-def get_device_config() -> Tuple[Literal["cuda", "mps", "cpu"], int]:
+def get_default_num_workers() -> int:
     import platform
     import subprocess
     import os
@@ -254,10 +254,10 @@ def get_device_config() -> Tuple[Literal["cuda", "mps", "cpu"], int]:
             text=True,
         )
         if nvidia_smi.returncode == 0:
-            return "cuda", min(len(nvidia_smi.stdout.strip().split("\n")) * 2, 8)
+            return min(len(nvidia_smi.stdout.strip().split("\n")) * 2, 8)
     except Exception:
         pass
 
     if platform.system() == "Darwin" and platform.processor() == "arm":
-        return "mps", 4
-    return "cpu", max(2, (os.cpu_count() or 1) // 2)
+        return 4
+    return max(2, (os.cpu_count() or 1) // 2)

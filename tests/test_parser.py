@@ -399,7 +399,6 @@ def test_parser_custom_num_workers():
         num_workers=custom_num_workers,
     )
     assert parser.num_workers == custom_num_workers
-    assert parser.llm.num_workers == custom_num_workers
 
 
 def test_parser_rejects_zero_workers():

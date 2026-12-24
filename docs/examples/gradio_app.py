@@ -17,41 +17,6 @@ CSS: str = """
     margin: 0 auto;
     padding: 20px;
 }
-#component-0 {
-    max-width: 100%;
-    border: 2px dashed #7c3aed;
-    border-radius: 8px;
-    background-color: #1e293b;
-    transition: border-color 0.3s ease;
-}
-#component-0:hover {
-    border-color: #4f46e5;
-}
-.upload-box {
-    height: 200px !important;
-}
-.gr-box {
-    border-radius: 12px !important;
-    background-color: #1e293b !important;
-}
-.gr-button {
-    border-radius: 8px !important;
-}
-.gr-button.primary {
-    background: linear-gradient(to right, #4f46e5, #7c3aed) !important;
-}
-.gr-form {
-    flex: 1;
-    gap: 20px;
-}
-.gr-padded {
-    padding: 20px !important;
-}
-.gr-text-input, .gr-text-output {
-    background-color: #1e293b !important;
-    border: 1px solid #4b5563 !important;
-    border-radius: 8px !important;
-}
 .dark {
     color-scheme: dark;
 }
