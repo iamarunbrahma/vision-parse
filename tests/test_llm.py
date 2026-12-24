@@ -277,6 +277,56 @@ async def test_gemini_generate_markdown(MockGenaiClient, sample_base64_image):
 
 
 @pytest.mark.asyncio
+@patch("google.genai.Client")
+async def test_gemini_is_not_sent_sampling_settings(
+    MockGenaiClient, sample_base64_image
+):
+    """Google deprecated `temperature` and `top_p` for these models, and may refuse them."""
+    generate_content = AsyncMock(return_value=AsyncMock(text="# Test"))
+    MockGenaiClient.return_value.aio = AsyncMock()
+    MockGenaiClient.return_value.aio.models.generate_content = generate_content
+
+    llm = make_llm(model_name="gemini-3.6-flash", api_key="test-key")
+    await llm._gemini(sample_base64_image, "prompt", structured=True)
+    await llm._gemini(sample_base64_image, "prompt")
+
+    assert generate_content.call_count == 2
+    for call in generate_content.call_args_list:
+        assert call.kwargs["config"].temperature is None
+        assert call.kwargs["config"].top_p is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_name, options, sampling_sent",
+    [
+        ("gpt-6-luna", {}, True),
+        ("gpt-6-luna", {"reasoning_effort": "none"}, True),
+        # OpenAI refuses `temperature` and `top_p` when a GPT-6 model reasons
+        ("gpt-6-luna", {"reasoning_effort": "low"}, False),
+        ("gpt-6.1-terra", {"reasoning_effort": None}, False),
+        ("gpt-4o", {}, True),
+    ],
+)
+@patch("openai.AsyncOpenAI")
+async def test_openai_sampling_settings(
+    MockAsyncOpenAI, sample_base64_image, model_name, options, sampling_sent
+):
+    client = MockAsyncOpenAI.return_value = AsyncMock()
+
+    llm = make_llm(model_name=model_name, api_key="test-key", **options)
+    await llm._openai(sample_base64_image, "prompt", structured=True)
+    await llm._openai(sample_base64_image, "prompt")
+
+    for call in (
+        client.beta.chat.completions.parse.call_args,
+        client.chat.completions.create.call_args,
+    ):
+        assert ("temperature" in call.kwargs) == sampling_sent
+        assert ("top_p" in call.kwargs) == sampling_sent
+
+
+@pytest.mark.asyncio
 @patch("ollama.AsyncClient")
 async def test_ollama_base64_image_mode(
     mock_async_client,

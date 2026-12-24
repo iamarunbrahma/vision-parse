@@ -36,7 +36,7 @@ Pass these keys in `openai_config`:
 | `OPENAI_TIMEOUT` | Request timeout in seconds (default: `240.0`) |
 | `OPENAI_DEFAULT_HEADERS` | Extra HTTP headers sent on each request (default: `None`) |
 
-Additional keyword arguments (such as `max_completion_tokens`) pass through to the [OpenAI Chat Completions API](https://platform.openai.com/docs/api-reference/chat/create). For `gpt-6*` models, Vision Parse sets `reasoning_effort="none"` by default so `temperature` and `top_p` remain valid unless you override it.
+Additional keyword arguments (such as `max_completion_tokens`) pass through to the [OpenAI Chat Completions API](https://platform.openai.com/docs/api-reference/chat/create). For `gpt-6*` models, Vision Parse sets `reasoning_effort="none"` by default so `temperature` and `top_p` remain valid. If you set a higher `reasoning_effort`, `temperature` and `top_p` are left out of the request, as OpenAI refuses them when the model reasons.
 
 ## Azure OpenAI
 
@@ -54,6 +54,8 @@ Pass these keys in `openai_config`:
 Every key in `gemini_config` is forwarded to `genai.Client`, for example `{"http_options": {"timeout": 60000}}`. Timeouts are in milliseconds and default to `240000` (4 minutes).
 
 `google-genai` versions `1.21` through `1.53` ignore request timeouts when `aiohttp` is installed; upgrade to `1.54+` or uninstall `aiohttp` if you hit that range. Additional keyword arguments such as `max_output_tokens` pass through to `GenerateContentConfig`.
+
+`temperature` and `top_p` are not sent to Gemini: Google deprecated them for these models and ignores them.
 
 ## Mistral OCR
 

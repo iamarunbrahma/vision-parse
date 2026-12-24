@@ -447,9 +447,12 @@ class LLM:
             )
 
         self.provider = self._get_provider_name(model_name)
+        # Google deprecated temperature and top_p for these Gemini models and ignores them
+        self._takes_sampling = self.provider != "gemini"
         if self.provider == "openai" and model_name.startswith("gpt-6"):
             # GPT-6 models accept temperature and top_p only with reasoning off
             self.kwargs = {"reasoning_effort": "none", **kwargs}
+            self._takes_sampling = self.kwargs["reasoning_effort"] == "none"
 
         # Lazy runtime state
         self._initialized = False
@@ -1042,6 +1045,14 @@ class LLM:
             self._analysis_prompt_str = self._image_analysis_prompt.render()
         return self._analysis_prompt_str
 
+    def _sampling(self, structured: bool) -> dict:
+        """Give `temperature` and `top_p`, or nothing for a model that refuses or ignores them."""
+        if not self._takes_sampling:
+            return {}
+        if structured:
+            return {"temperature": 0.0, "top_p": 0.4}
+        return {"temperature": self.temperature, "top_p": self.top_p}
+
     async def _get_response(
         self, base64_encoded: str, prompt: str, structured: bool = False
     ):
@@ -1345,8 +1356,7 @@ class LLM:
                     model=self.model_name,
                     response_format=_get_image_description(),
                     messages=messages,
-                    temperature=0.0,
-                    top_p=0.4,
+                    **self._sampling(structured),
                     **self.kwargs,
                 )
                 return response.choices[0].message.content
@@ -1354,8 +1364,7 @@ class LLM:
             response = await client.chat.completions.create(
                 model=self.model_name,
                 messages=messages,
-                temperature=self.temperature,
-                top_p=self.top_p,
+                **self._sampling(structured),
                 stream=False,
                 **self.kwargs,
             )
@@ -1395,8 +1404,7 @@ class LLM:
                 config=self._genai.types.GenerateContentConfig(
                     response_mime_type="application/json" if structured else None,
                     response_schema=(_get_image_description() if structured else None),
-                    temperature=0.0 if structured else self.temperature,
-                    top_p=0.4 if structured else self.top_p,
+                    **self._sampling(structured),
                     **self.kwargs,
                 ),
             )

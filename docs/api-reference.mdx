@@ -50,8 +50,8 @@ class VisionParser:
 | `page_config` | `None` | Page rendering settings. Defaults to `PDFPageConfig(dpi=200)` for `indra` and `paddle`, and `PDFPageConfig(dpi=400)` for all other providers |
 | `model_name` | `"indra-tiny"` | Any model in `SUPPORTED_MODELS` or a vision-capable model pulled in Ollama |
 | `api_key` | `None` | API key for OpenAI, Gemini, or Mistral (falls back to provider environment variables where supported) |
-| `temperature` | `0.7` | Sampling temperature for general Vision LLMs |
-| `top_p` | `0.7` | Nucleus sampling parameter for general Vision LLMs |
+| `temperature` | `0.7` | Sampling temperature for general Vision LLMs. Not sent to Gemini, or to `gpt-6*` models with `reasoning_effort` above `none` |
+| `top_p` | `0.7` | Nucleus sampling parameter for general Vision LLMs. Left out in the same cases as `temperature` |
 | `ollama_config` | `None` | Dict with `OLLAMA_HOST`, `OLLAMA_REQUEST_TIMEOUT`, `OLLAMA_KEEP_ALIVE` |
 | `openai_config` | `None` | Dict with OpenAI or Azure OpenAI settings (see [Model Configuration](/model_config)) |
 | `gemini_config` | `None` | Dict of keyword arguments passed to `google.genai.Client` |

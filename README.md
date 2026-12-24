@@ -190,8 +190,6 @@ with VisionParser(
 with VisionParser(
     model_name="gemini-3.5-flash-lite",
     api_key="your-gemini-api-key",
-    temperature=0.7,
-    top_p=0.4,
     image_mode="url",
     detailed_extraction=False,
     enable_concurrency=True,
