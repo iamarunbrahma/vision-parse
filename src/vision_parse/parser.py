@@ -99,8 +99,8 @@ class VisionParser:
             num_workers=self.num_workers,
             **kwargs,
         )
-        if page_config is None and self.llm.provider == "indra":
-            # Indra is made for 200 dpi, and is slower at the default
+        if page_config is None and self.llm.provider in ("indra", "paddle"):
+            # These are made for about 200 dpi, and are slower at the default
             self.page_config = PDFPageConfig(dpi=200)
 
     def _draw_page(

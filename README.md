@@ -22,7 +22,7 @@ Vision Parse harnesses the power of Vision Language Models to revolutionize docu
 - 📝 **Scanned Document Processing**: Intelligently identifies and extracts text, tables, and LaTeX equations from scanned documents into markdown-formatted content with high precision
 - 🎨 **Advanced Content Formatting**: Preserves LaTeX equations, hyperlinks, images, and document hierarchy for markdown-formatted content
 - 🤖 **Multi-LLM Support**: Seamlessly integrates with multiple Vision LLM providers such as OpenAI, Gemini, Mistral, and Ollama for optimal accuracy and speed
-- 📁 **Local Models**: Reads documents on your own computer with Indra OCR (the default) or Ollama for secure, no-cost, private, and offline document processing
+- 📁 **Local Models**: Reads documents on your own computer with Indra OCR (the default), PaddleOCR or Ollama for secure, no-cost, private, and offline document processing
 
 
 ## 🚀 Getting Started
@@ -31,7 +31,7 @@ Vision Parse harnesses the power of Vision Language Models to revolutionize docu
 
 - 🐍 Python >= 3.9 (the default model needs Python 3.10 to 3.14, and up to 3.13 on Intel Macs)
 - 🍎 On a Mac, Python 3.13 needs macOS 13 or later, and Python 3.14 needs macOS 14 or later
-- 🖥️ Ollama (if you want to use its local models)
+- 🖥️ Ollama (if you want to use its local models or PaddleOCR)
 - 🤖 API Key for OpenAI, Google Gemini or Mistral (if you want to use their models)
 
 ### Installation
@@ -45,8 +45,17 @@ pip install vision-parse
 **Install the additional dependencies for OpenAI or Gemini:**
 
 ```bash
-# To install all the additional dependencies
+# To install both
 pip install 'vision-parse[all]'
+```
+
+**Install PaddleOCR for research papers with equations (about 400 MB more, Python 3.9 to 3.13):**
+
+```bash
+pip install 'vision-parse[paddle]'
+
+# Only on Linux without a desktop, such as a server
+apt install libgl1 libglib2.0-0
 ```
 
 **Install the package from source:**
@@ -105,6 +114,18 @@ markdown_pages = parser.convert_pdf(pdf_path)
 for i, page_content in enumerate(markdown_pages):
     print(f"\n--- Page {i+1} ---\n{page_content}")
 ```
+
+### PaddleOCR Usage for Research Papers
+
+```python
+from vision_parse import VisionParser
+
+# Needs pip install 'vision-parse[paddle]' and Ollama, and downloads 2 GB on the first run
+parser = VisionParser(model_name="paddleocr-vl")
+markdown_pages = parser.convert_pdf("research_paper.pdf")
+```
+
+PaddleOCR finds the titles, text, tables and equations on a page, and the model in Ollama reads them one by one. Other keyword arguments go to [`PaddleOCRVL`](https://www.paddleocr.ai/latest/en/version3.x/pipeline_usage/PaddleOCR-VL.html), for example `markdown_ignore_labels=["header", "footer", "number"]` to leave out headers, footers and page numbers.
 
 ### Customize Ollama configuration for better performance
 
@@ -211,11 +232,12 @@ This package supports the following Vision LLM models:
 | qwen3.5:4b-q4_K_M | Ollama | More accurate than the 2B model but slower, 3.3 GB download |
 | glm-ocr | Ollama | 0.9B model made for OCR, reads text and numbers well, but leaves out heading marks and sometimes a box or a table's headings, 2.7 GB download |
 | deepseek-ocr | Ollama | 3B model made for OCR, good for text and equations, unreliable on tables and forms, 6.7 GB download |
+| paddleocr-vl | PaddleOCR and Ollama | Best local model for research papers: reads text, tables and equations well, but can lose most of a dense form (it then logs a warning). Needs `vision-parse[paddle]`, 2 GB download |
 | gemma4:e4b | Ollama | Good for plain text, weaker on tables with empty cells, 6.6 to 9.5 GB download |
 
 You can also use any other vision model you have pulled into Ollama.
 
-The models made for OCR (`glm-ocr`, `deepseek-ocr`, `mistral-ocr-latest`, `indra-tiny` and `indra-ocr`) read a page in one step, so they ignore `custom_prompt` and `detailed_extraction`. Indra returns tables as HTML.
+The models made for OCR (`glm-ocr`, `deepseek-ocr`, `mistral-ocr-latest`, `paddleocr-vl`, `indra-tiny` and `indra-ocr`) ignore `custom_prompt` and `detailed_extraction`. Indra and PaddleOCR return tables as HTML.
 
 > [!IMPORTANT]
 > The `indra-ocr` model has [its own licence](https://huggingface.co/datalab-to/indra-ocr/blob/main/LICENSE). It is free for research and personal use, but not for companies with more than $5 million in revenue or funding, or for products that compete with Datalab. `indra-tiny` is under Apache 2.0.
