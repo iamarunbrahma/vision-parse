@@ -17,7 +17,7 @@
 
 2. **Pull and start** the Ollama server:
    ```bash
-   ollama pull llama3.2-vision:11b
+   ollama pull qwen3.5:2b-q4_K_M
    ollama serve
    ```
 

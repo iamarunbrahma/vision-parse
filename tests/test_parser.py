@@ -94,7 +94,7 @@ async def test_parser_with_base64_image_mode(mock_tqdm, mock_async_client, pdf_p
 
     parser = VisionParser(
         page_config=PDFPageConfig(dpi=300),
-        model_name="llama3.2-vision:11b",
+        model_name="qwen3.5:2b-q4_K_M",
         temperature=0.7,
         top_p=0.7,
         image_mode="base64",
@@ -166,7 +166,7 @@ async def test_parser_with_concurrent_processing(
 
     parser = VisionParser(
         page_config=PDFPageConfig(dpi=300),
-        model_name="llama3.2-vision:11b",
+        model_name="qwen3.5:2b-q4_K_M",
         temperature=0.7,
         top_p=0.7,
         enable_concurrency=True,
@@ -212,7 +212,7 @@ def test_parser_with_custom_page_config():
     )
     parser = VisionParser(
         page_config=custom_config,
-        model_name="llama3.2-vision:11b",
+        model_name="qwen3.5:2b-q4_K_M",
         temperature=0.7,
         top_p=0.7,
     )
@@ -229,7 +229,7 @@ def test_parser_with_ollama_config():
         "OLLAMA_NUM_THREAD": "4",
     }
     parser = VisionParser(
-        model_name="llama3.2-vision:11b",
+        model_name="qwen3.5:2b-q4_K_M",
         temperature=0.7,
         top_p=0.7,
         ollama_config=ollama_config,
@@ -240,7 +240,7 @@ def test_parser_with_ollama_config():
 def test_parser_custom_num_workers():
     custom_num_workers = 10
     parser = VisionParser(
-        model_name="llama3.2-vision:11b",
+        model_name="qwen3.5:2b-q4_K_M",
         temperature=0.7,
         top_p=0.7,
         num_workers=custom_num_workers,

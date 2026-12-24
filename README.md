@@ -72,7 +72,7 @@ from vision_parse import VisionParser
 
 # Initialize parser
 parser = VisionParser(
-    model_name="llama3.2-vision:11b", # For local models, you don't need to provide the api key
+    model_name="qwen3.5:2b-q4_K_M", # For local models, you don't need to provide the api key
     temperature=0.4,
     top_p=0.5,
     image_mode="url", # Image mode can be "url", "base64" or None
@@ -100,7 +100,7 @@ Strictly preserve markdown formatting during text extraction from scanned docume
 
 # Initialize parser with Ollama configuration
 parser = VisionParser(
-    model_name="llama3.2-vision:11b",
+    model_name="qwen3.5:2b-q4_K_M",
     temperature=0.7,
     top_p=0.6,
     num_ctx=4096,
@@ -129,7 +129,7 @@ from vision_parse import VisionParser
 
 # Initialize parser with OpenAI model
 parser = VisionParser(
-    model_name="gpt-4o",
+    model_name="gpt-6-luna",
     api_key="your-openai-api-key", # Get the OpenAI API key from https://platform.openai.com/api-keys
     temperature=0.7,
     top_p=0.4,
@@ -155,7 +155,7 @@ parser = VisionParser(
 
 # Initialize parser with Google Gemini model
 parser = VisionParser(
-    model_name="gemini-2.5-flash",
+    model_name="gemini-3.5-flash-lite",
     api_key="your-gemini-api-key", # Get the Gemini API key from https://aistudio.google.com/app/apikey
     temperature=0.7,
     top_p=0.4,
@@ -170,18 +170,21 @@ parser = VisionParser(
 
 This package supports the following Vision LLM models:
 
-| **Model Name** | **Provider Name** |
-|:------------:|:----------:|
-| gpt-4o | OpenAI |
-| gpt-4o-mini | OpenAI |
-| gemini-2.5-pro | Google |
-| gemini-2.5-flash | Google |
-| gemini-2.0-flash | Google |
-| llava:13b | Ollama |
-| llava:34b | Ollama |
-| llama3.2-vision:11b | Ollama |
-| llama3.2-vision:70b | Ollama |
-| deepseek-r1:32b | Ollama |
+| **Model Name** | **Provider Name** | **Notes** |
+|:------------:|:----------:|:----------|
+| gpt-6-luna | OpenAI | Lowest cost |
+| gpt-6.1-terra | OpenAI | More capable, costs more |
+| gemini-3.5-flash-lite | Google | Lowest cost |
+| gemini-3.6-flash | Google | More capable, costs more |
+| qwen3.5:2b-q4_K_M | Ollama | Default model, 1.9 GB download |
+| qwen3.5:4b-q4_K_M | Ollama | Slower than the 2B model, 3.3 GB download |
+| glm-ocr | Ollama | 0.9B model made for OCR, best for tables (may return them as HTML) |
+| gemma4:e4b | Ollama | Good for plain text, weaker on tables with empty cells |
+
+You can also use any other vision model you have pulled into Ollama.
+
+> [!NOTE]
+> OpenAI switches off gpt-4o and gpt-4o-mini on 14 January 2027. Both still work here until then, and for longer with Azure OpenAI. Ollama 0.30 and later can't load llama3.2-vision.
 
 ## 🔧 Customization Parameters
 

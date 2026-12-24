@@ -97,7 +97,7 @@ async def test_ollama_generate_markdown(
     mock_client.chat = mock_chat
 
     llm = LLM(
-        model_name="llama3.2-vision:11b",
+        model_name="qwen3.5:2b-q4_K_M",
         temperature=0.7,
         top_p=0.7,
         api_key=None,
@@ -276,7 +276,7 @@ async def test_gemini_generate_markdown(
     MockGenaiClient.return_value = mock_client_instance
 
     llm = LLM(
-        model_name="gemini-2.5-pro",
+        model_name="gemini-3.5-flash-lite",
         api_key="test-key",
         temperature=0.7,
         top_p=0.7,
@@ -340,7 +340,7 @@ async def test_ollama_base64_image_mode(
     mock_pixmap.n = 3
 
     llm = LLM(
-        model_name="llama3.2-vision:11b",
+        model_name="qwen3.5:2b-q4_K_M",
         temperature=0.7,
         top_p=0.7,
         api_key=None,
@@ -374,7 +374,7 @@ async def test_ollama_llm_error(mock_async_client, sample_base64_image, mock_pix
     mock_client.chat.side_effect = Exception("Ollama processing failed")
 
     llm = LLM(
-        model_name="llama3.2-vision:11b",
+        model_name="qwen3.5:2b-q4_K_M",
         temperature=0.7,
         top_p=0.7,
         api_key=None,

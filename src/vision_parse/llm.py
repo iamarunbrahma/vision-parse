@@ -86,6 +86,9 @@ class LLM:
         self.num_workers = num_workers
 
         self.provider = self._get_provider_name(model_name)
+        if self.provider == "openai" and model_name.startswith("gpt-6"):
+            # GPT-6 models accept temperature and top_p only with reasoning off
+            self.kwargs = {"reasoning_effort": "none", **kwargs}
         self._init_llm()
 
     def _init_llm(self) -> None:
@@ -420,6 +423,7 @@ class LLM:
                         "top_p": 0.4 if structured else self.top_p,
                         **self.kwargs,
                     },
+                    think=False,
                     keep_alive=-1,
                 )
             else:
@@ -438,6 +442,7 @@ class LLM:
                         "top_p": 0.4 if structured else self.top_p,
                         **self.kwargs,
                     },
+                    think=False,
                     keep_alive=-1,
                 )
 
@@ -593,6 +598,10 @@ class LLM:
                         **self.kwargs,
                     ),
                 )
+
+            if not response.text:
+                reason = response.candidates and response.candidates[0].finish_reason
+                raise LLMError(f"no text returned, finish reason: {reason}")
 
             return re.sub(
                 r"```(?:markdown)?\n(.*?)\n```", r"\1", response.text, flags=re.DOTALL

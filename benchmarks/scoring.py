@@ -103,7 +103,7 @@ def main():
 
     # Initialize parsers
     vision_parser = VisionParser(
-        model_name="gpt-4o",
+        model_name="gpt-6-luna",
         api_key=os.getenv("OPENAI_API_KEY"),
         temperature=0.7,
         top_p=0.5,

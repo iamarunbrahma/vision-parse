@@ -1,12 +1,17 @@
 from typing import Dict
 
 SUPPORTED_MODELS: Dict[str, str] = {
-    "llama3.2-vision:11b": "ollama",
+    "qwen3.5:2b-q4_K_M": "ollama",
+    "qwen3.5:4b-q4_K_M": "ollama",
+    "glm-ocr": "ollama",
+    "gemma4:e4b": "ollama",
+    "gpt-6-luna": "openai",
+    "gpt-6.1-terra": "openai",
+    # OpenAI switches these two off on 14 January 2027; Azure keeps them for longer
     "gpt-4o": "openai",
     "gpt-4o-mini": "openai",
-    "gemini-2.5-pro": "gemini",
-    "gemini-2.5-flash": "gemini",
-    "gemini-2.0-flash": "gemini",
+    "gemini-3.5-flash-lite": "gemini",
+    "gemini-3.6-flash": "gemini",
 }
 
 

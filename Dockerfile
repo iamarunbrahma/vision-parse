@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y \
 
 # Install Ollama only for Ollama-based models
 RUN case "$MODEL_NAME" in \
-    "llama3.2-vision:11b"|"llama3.2-vision:70b"|"llava:13b"|"llava:34b") \
+    "qwen3.5:2b-q4_K_M"|"qwen3.5:4b-q4_K_M"|"glm-ocr"|"gemma4:e4b") \
     curl -fsSL https://ollama.com/install.sh | sh \
     ;; \
     esac
@@ -31,7 +31,7 @@ RUN pip install --no-cache-dir 'vision-parse[all]'
 # Create a startup script
 RUN echo '#!/bin/bash\n\
 case "$MODEL_NAME" in\n\
-    "llama3.2-vision:11b"|"llama3.2-vision:70b"|"llava:13b"|"llava:34b")\n\
+    "qwen3.5:2b-q4_K_M"|"qwen3.5:4b-q4_K_M"|"glm-ocr"|"gemma4:e4b")\n\
         ollama serve > /var/log/ollama.log 2>&1 &\n\
         sleep 10\n\
         ollama pull $MODEL_NAME\n\

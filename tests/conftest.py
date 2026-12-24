@@ -1,7 +1,18 @@
 import pytest
 from pathlib import Path
+from unittest.mock import patch
 import pypdfium2 as pdfium  # pypdfium2 library for PDF handling
 from vision_parse.parser import PDFPageConfig, VisionParser
+
+
+# Fixture keeping the tests from downloading a model into the local Ollama
+@pytest.fixture(autouse=True)
+def mock_ollama_client():
+    with patch("ollama.Client") as mock_client:
+        mock_client.return_value.chat.return_value = {
+            "message": {"content": "# Test Header\n\nTest content"}
+        }
+        yield mock_client
 
 
 # Fixture providing the path to the test PDF file
@@ -25,7 +36,7 @@ def page_config():
 @pytest.fixture
 def markdown_parser(page_config):
     return VisionParser(
-        model_name="llama3.2-vision:11b",
+        model_name="qwen3.5:2b-q4_K_M",
         temperature=0.7,
         top_p=0.7,
         page_config=page_config,

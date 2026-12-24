@@ -108,7 +108,7 @@ def process_pdf(pdf_file) -> Optional[Union[str, List[str]]]:
 
         # Process the PDF using Vision Parse
         vision_parser = VisionParser(
-            model_name="gpt-4o-mini",
+            model_name="gpt-6-luna",
             api_key=os.getenv("OPENAI_API_KEY"),
             temperature=0.7,
             top_p=0.4,

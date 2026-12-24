@@ -44,7 +44,7 @@ class VisionParser:
     def __init__(
         self,
         page_config: Optional[PDFPageConfig] = None,
-        model_name: str = "llama3.2-vision:11b",
+        model_name: str = "qwen3.5:2b-q4_K_M",
         api_key: Optional[str] = None,
         temperature: float = 0.7,
         top_p: float = 0.7,
