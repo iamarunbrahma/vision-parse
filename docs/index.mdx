@@ -1,0 +1,52 @@
+---
+title: "Vision Parse"
+description: "Convert digital and scanned PDFs into markdown using local OCR engines or Vision LLMs."
+---
+
+Vision Parse renders each PDF page with PDFium and converts it to markdown using either a local CPU OCR engine, a local Ollama vision model, or a remote Vision API (OpenAI, Azure OpenAI, Google Gemini, or Mistral OCR).
+
+## Pick a backend
+
+<CardGroup cols={2}>
+  <Card title="Local CPU OCR (default)" icon="microchip" href="/models#local-ocr-models">
+    `indra-tiny` runs offline on CPU with a 1 MB model download and no Ollama or API key required. Best for printed Latin text and tables.
+  </Card>
+  <Card title="Local Vision LLMs" icon="server" href="/ollama_setup">
+    Run open-weight models (`qwen3.5`, `glm-ocr`, `deepseek-ocr`, `gemma4:e4b`, `paddleocr-vl`) locally through Ollama for equations, handwriting, and non-Latin scripts.
+  </Card>
+  <Card title="Cloud Vision APIs" icon="cloud" href="/model_config">
+    Connect OpenAI (`gpt-6-luna`, `gpt-6.1-terra`), Azure OpenAI, Google Gemini (`gemini-3.5-flash-lite`, `gemini-3.6-flash`), or Mistral OCR (`mistral-ocr-latest`).
+  </Card>
+  <Card title="Fast load, low memory" icon="gauge-high" href="/performance-and-memory">
+    Lazy imports keep startup to a few milliseconds. Parallel workers, shared HTTP sessions, zero-copy image encoding, and automatic RAM/cgroup limits keep usage fast and safe.
+  </Card>
+</CardGroup>
+
+## Quick example
+
+```python
+from vision_parse import VisionParser
+
+with VisionParser() as parser:
+    pages = parser.convert_pdf("report.pdf")
+
+for index, markdown in enumerate(pages, start=1):
+    print(f"--- Page {index} ---\n{markdown}\n")
+```
+
+## Where to go next
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="play" href="/quickstart">
+    Install Vision Parse, run your first conversion, and switch between local and API providers.
+  </Card>
+  <Card title="Supported Models" icon="table" href="/models">
+    Compare accuracy, download size, script support, and licensing across every supported model.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api-reference">
+    Full signatures for `VisionParser`, `PDFPageConfig`, lifecycle methods, and exceptions.
+  </Card>
+  <Card title="Untrusted PDFs" icon="shield-halved" href="/untrusted-pdfs">
+    Isolate user-uploaded PDFs in spawned child processes with hard timeouts and container memory caps.
+  </Card>
+</CardGroup>

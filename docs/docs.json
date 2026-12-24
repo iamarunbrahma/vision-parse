@@ -1,0 +1,61 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "Vision Parse",
+  "colors": {
+    "primary": "#4F46E5",
+    "light": "#818CF8",
+    "dark": "#3730A3"
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "PyPI",
+        "href": "https://pypi.org/project/vision-parse/"
+      }
+    ],
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/iamarunbrahma/vision-parse"
+    }
+  },
+  "navigation": {
+    "groups": [
+      {
+        "group": "Get Started",
+        "pages": [
+          "index",
+          "quickstart"
+        ]
+      },
+      {
+        "group": "Models and Providers",
+        "pages": [
+          "models",
+          "model_config",
+          "ollama_setup"
+        ]
+      },
+      {
+        "group": "Guides",
+        "pages": [
+          "performance-and-memory",
+          "untrusted-pdfs",
+          "docker_setup"
+        ]
+      },
+      {
+        "group": "Reference",
+        "pages": [
+          "api-reference",
+          "faq"
+        ]
+      }
+    ]
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/iamarunbrahma/vision-parse"
+    }
+  }
+}

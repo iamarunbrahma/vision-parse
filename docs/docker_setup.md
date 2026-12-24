@@ -1,28 +1,35 @@
-# Docker Setup Guide for Vision Parse
+---
+title: "Docker Setup"
+description: "Build and run Vision Parse and the Gradio demo inside Docker on macOS and Linux."
+---
 
-This guide explains setting up Vision Parse using Docker on macOS and Linux systems.
+Run Vision Parse inside Docker when you want reproducible system libraries or hard memory limits (`--memory 4g`) around PDF conversions.
 
 ## Prerequisites
 
-- Docker and Docker Compose installed on your system
-- Nvidia GPU (optional, but recommended for better performance)
+- Docker and Docker Compose installed
+- Optional: an NVIDIA GPU with the NVIDIA Container Toolkit on Linux for GPU-accelerated Ollama models
 
-## Installation Steps
+## Install Docker
 
 **macOS**
-- Download and install [Docker Desktop](https://hub.docker.com/editions/community/docker-ce-desktop-mac)
-- Docker Compose is included in Docker Desktop
+
+Install [Docker Desktop](https://hub.docker.com/editions/community/docker-ce-desktop-mac), which includes Docker Compose.
 
 **Linux**
+
 ```bash
 # Install Docker Engine
 curl -fsSL https://get.docker.com -o get-docker.sh
 sudo sh get-docker.sh
 
-# Install Docker Compose
-sudo apt-get install docker-compose
+# Install Docker Compose plugin
+sudo apt-get install docker-compose-plugin
+```
 
-# For GPU Support (Optional)
+For NVIDIA GPU support on Linux:
+
+```bash
 curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
 
 curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | \
@@ -33,73 +40,69 @@ sudo apt-get update
 sudo apt-get install -y nvidia-container-toolkit
 ```
 
-## Environment Setup
+## Configure environment variables
 
-Export the required environment variables in your terminal:
+Export the model name and any API keys you need:
+
 ```bash
-# Required: Choose one of the following models
-export MODEL_NAME=qwen3.5:2b-q4_K_M  # select the model name from the list of supported models
+# Required by docker-compose.yml: choose any supported model (e.g. indra-tiny or qwen3.5:2b-q4_K_M)
+export MODEL_NAME=qwen3.5:2b-q4_K_M
 
-# Optional: API keys (required only for specific models)
+# Set only the keys for providers you plan to use
 export OPENAI_API_KEY=your_openai_api_key
 export GEMINI_API_KEY=your_gemini_api_key
 export MISTRAL_API_KEY=your_mistral_api_key
 ```
 
-## Running Docker Container
+## Build and start the container
 
-1. If you have Nvidia GPU, uncomment the following lines in docker-compose.yml:
+1. If you have an NVIDIA GPU, uncomment the `devices` block under `deploy.resources.reservations` in `docker-compose.yml`:
    ```yaml
-   deploy:
-     resources:
-       reservations:
-         devices:
-           - driver: nvidia
-             count: 1
-             capabilities: [gpu]
+   devices:
+     - driver: nvidia
+       count: all
+       capabilities: [gpu]
    ```
 
-2. Build and start the container:
+2. Build and start in detached mode:
    ```bash
-   # Build the image
    docker compose build
-
-   # Start the container in detached mode
    docker compose up -d
    ```
-3. Verify the container is running:
+
+3. Confirm the container is running:
    ```bash
    docker ps
    ```
 
-## Running Vision Parse
-
-To run the Vision Parse application:
+## Launch the Gradio demo
 
 ```bash
-# Execute the python script inside the container
 docker compose exec vision-parse python docs/examples/gradio_app.py
 ```
 
-Then open http://localhost:7860 in your browser.
+Open `http://localhost:7860` in your browser. Vision Parse detects Linux cgroup memory limits automatically, so running the container with a memory cap (for example `--memory 2g` or `--memory 4g`) scales down worker count and page render buffers to avoid OOM kills.
 
 ## Troubleshooting
 
-1. If you're using Ollama-based models and encounter connection issues, check if port 11434 is already in use:
+Check whether port `11434` is already bound if an Ollama model cannot connect:
+
 ```bash
 sudo lsof -i :11434
 ```
 
-2. Check container logs for errors:
+Inspect container logs:
+
 ```bash
 docker compose logs vision-parse
 ```
 
-## Managing the Container
+## Stop or remove the container
 
 ```bash
-# Stop the container and preserve data
+# Stop and keep container state
 docker compose stop
 
-# Stop and remove containers, networks
+# Stop and remove containers and networks
 docker compose down
+```
