@@ -3,9 +3,11 @@ from unittest.mock import patch, MagicMock, AsyncMock
 import json
 import base64
 import sys
+from pathlib import Path
 import cv2
 import httpx
 import numpy as np
+import ollama
 from google.genai import types
 from vision_parse.constants import SUPPORTED_MODELS
 from vision_parse.llm import LLM, UnsupportedModelError, LLMError
@@ -633,3 +635,72 @@ def test_indra_not_installed(monkeypatch):
     monkeypatch.setitem(sys.modules, "indra_ocr", None)
     with pytest.raises(ImportError, match="pip install indra-ocr"):
         make_llm(model_name="indra-tiny")
+
+
+PADDLE_PAGE = """## 2 Data
+
+![](imgs/img_in_image_box_1_2.jpg)
+
+Let  $ x_{i} $  and ( $ y $) be top- $ K $ here $ ^{3} $ in  $ \\mathbb{R} $. It costs
+
+$ 5 now and $ 6 later.
+
+ $$ a=b $$ 
+"""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bottom, warns", [(15, True), (4, False)])
+async def test_paddle_generate_markdown(monkeypatch, caplog, bottom, warns):
+    """Test that PaddleOCR gets the page, and its picture links and spaced maths are fixed."""
+    paddle = MagicMock()
+    page = MagicMock()
+    page.save_to_markdown = lambda path, **_: Path(path).write_text(PADDLE_PAGE)
+    table = {"block_label": "table", "block_content": "<table><tr></tr></table>"}
+    lines = "It costs\n$ 5 now and $ 6 later."
+    blocks = [
+        {**table, "block_bbox": [0, 0, 10, bottom]},
+        {"block_label": "text", "block_content": lines, "block_bbox": [0, 0, 1, 1]},
+    ]
+    page.json = {"res": {"parsing_res_list": blocks}}
+    paddle.PaddleOCRVL.return_value.predict.return_value = [page]
+    monkeypatch.setitem(sys.modules, "paddleocr", paddle)
+    with patch("ollama.Client") as client:
+        client.return_value._client.base_url = "http://127.0.0.1:11434"
+        llm = make_llm(model_name="paddleocr-vl", use_chart_recognition=True)
+
+    options = paddle.PaddleOCRVL.call_args.kwargs
+    assert options["vl_rec_server_url"] == "http://127.0.0.1:11434/v1"
+    assert options["use_chart_recognition"] is True
+
+    png = cv2.imencode(".png", np.full((20, 10, 3), 255, np.uint8))[1]
+    result = await llm.generate_markdown(base64.b64encode(png).decode(), None, 0)
+    assert result == (
+        "## 2 Data\n\n"
+        "Let $x_{i}$  and ($y$) be top-$K$ here$^{3}$ in $\\mathbb{R}$. It costs\n$ 5 now and $ 6 later."
+        "\n\n $$ a=b $$ \n"
+    )
+    (image,) = paddle.PaddleOCRVL.return_value.predict.call_args.args
+    assert image.shape == (20, 10, 3)
+    # A table that fills the page but has one row
+    assert ("its text is incomplete" in caplog.text) == warns
+
+
+def test_paddle_model_is_downloaded_under_its_short_name(monkeypatch):
+    monkeypatch.setitem(sys.modules, "paddleocr", MagicMock())
+    with patch("ollama.Client") as client:
+        client.return_value.show.side_effect = ollama.ResponseError("not found", 404)
+        client.return_value.pull.return_value = []
+        make_llm(model_name="paddleocr-vl")
+
+    source = "hf.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF"
+    client.return_value.pull.assert_called_once_with(source, stream=True)
+    client.return_value.create.assert_called_once_with(
+        model="paddleocr-vl", from_=source, parameters={"num_ctx": 8192}
+    )
+
+
+def test_paddle_not_installed(monkeypatch):
+    monkeypatch.setitem(sys.modules, "paddleocr", None)
+    with pytest.raises(ImportError, match=r"vision-parse\[paddle\]"):
+        make_llm(model_name="paddleocr-vl")

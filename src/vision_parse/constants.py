@@ -17,10 +17,11 @@ SUPPORTED_MODELS: Dict[str, str] = {
     "mistral-ocr-latest": "mistral",
     "indra-tiny": "indra",
     "indra-ocr": "indra",
+    "paddleocr-vl": "paddle",
 }
 
 # Models made only for OCR, with the prompt they were trained on. They can't follow
-# the general prompt or describe a page as JSON first. Mistral's and Indra's take no prompt.
+# the general prompt or describe a page as JSON first. Those with "" take no prompt.
 # DeepSeek's other prompt asks for HTML tables, but Ollama drops their <td> and <tr>.
 OCR_PROMPTS: Dict[str, str] = {
     "deepseek-ocr": "Free OCR.",
@@ -28,6 +29,12 @@ OCR_PROMPTS: Dict[str, str] = {
     "mistral-ocr-latest": "",
     "indra-tiny": "",
     "indra-ocr": "",
+    "paddleocr-vl": "",
+}
+
+# Where Ollama gets a model that is not in its own library
+OLLAMA_SOURCES: Dict[str, str] = {
+    "paddleocr-vl": "hf.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF",
 }
 
 

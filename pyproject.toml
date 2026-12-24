@@ -64,11 +64,17 @@ gemini = [
     "google-genai>=1.0.0",
 ]
 openai = [
-    "openai==1.59.8",
+    "openai>=1.59.8",
+]
+paddle = [
+    "onnxruntime>=1.19.0",
+    # PaddleOCR needs this version of opencv-contrib-python, which shares its files with this one
+    "opencv-python-headless==4.10.0.84",
+    "paddleocr[doc-parser]>=3.8.0",
 ]
 all = [
     "google-genai>=1.0.0",
-    "openai==1.59.8",
+    "openai>=1.59.8",
 ]
 
 [tool.hatch.build.targets.wheel]

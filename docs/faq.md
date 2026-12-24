@@ -20,7 +20,7 @@
     - **Adjust Model Parameters**: Lower the `temperature` and `top_p` to reduce hallucinations. Do not go down to 0 with Qwen 3.5, as it then repeats itself on pages with charts and tables until Ollama stops it.
     - **Define Custom Prompts**: By defining custom prompts according to your document structure, you can guide the model to extract content more accurately.
     - **Enable Detailed Extraction**: Enabling `detailed_extraction` will help the Vision LLM detect the presence of images, LaTeX equations, structured, and semi-structured tables, and then extract them with high accuracy.
-    - **Consider Using Alternative Models**: Try `indra-tiny` for documents with many tables, or API-based models like gemini-3.5-flash-lite or gpt-6-luna for better accuracy and performance.
+    - **Consider Using Alternative Models**: Try `paddleocr-vl` for research papers with equations, `indra-tiny` for documents with many tables, or API-based models like gemini-3.5-flash-lite or gpt-6-luna for better accuracy and performance.
 
 4. **What are the recommended values for model parameters such as temperature, top_p, etc., to improve extraction accuracy?**
 

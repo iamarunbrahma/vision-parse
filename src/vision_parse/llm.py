@@ -7,13 +7,17 @@ import re
 import numpy as np
 import os
 import base64
+import warnings
 from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Lock
 from tqdm import tqdm
 from .utils import ImageData, ImageExtractionError
 from tenacity import retry, stop_after_attempt, wait_exponential
 from .constants import (
     OCR_PROMPTS,
+    OLLAMA_SOURCES,
     SUPPORTED_MODELS,
     discover_ollama_vision_models,
 )
@@ -254,6 +258,42 @@ class LLM:
                 raise LLMError(f"Unable to load {self.model_name}: {str(e)}")
             self._indra_lock = Lock()
 
+        elif self.provider == "paddle":
+            try:
+                from paddleocr import PaddleOCRVL
+            except ImportError:
+                raise ImportError(
+                    "PaddleOCR is not installed. Please install it using pip install 'vision-parse[paddle]'."
+                )
+            import ollama
+
+            # It says this about its own settings, not the user's
+            warnings.filterwarnings(
+                "ignore", message="'llama-cpp-server' does not support"
+            )
+            self.client = ollama.Client(
+                host=self.ollama_config.get("OLLAMA_HOST"), trust_env=False
+            )
+            try:
+                self._pull_if_missing(ollama)
+                # PaddleOCR finds the parts of a page itself, and Ollama reads each one
+                self._paddle_reader = PaddleOCRVL(
+                    **{
+                        "engine": "onnxruntime",
+                        "engine_config": {"log_severity_level": 3},
+                        "device": "cpu",
+                        "vl_rec_backend": "llama-cpp-server",
+                        "vl_rec_server_url": f"{self.client._client.base_url}/v1",
+                        "vl_rec_api_model_name": self.model_name,
+                        # By default it leaves out footnotes, headers and footers
+                        "markdown_ignore_labels": [],
+                        **self.kwargs,
+                    }
+                )
+            except Exception as e:
+                raise LLMError(f"Unable to load {self.model_name}: {str(e)}")
+            self._paddle_lock = Lock()
+
     def _pull_if_missing(self, ollama: Any) -> None:
         """Download the model if the Ollama server does not have it yet."""
         try:
@@ -263,8 +303,9 @@ class LLM:
             if e.status_code != 404:
                 return
 
+        source = OLLAMA_SOURCES.get(self.model_name, self.model_name)
         current_digest, bars = "", {}
-        for progress in self.client.pull(self.model_name, stream=True):
+        for progress in self.client.pull(source, stream=True):
             digest = progress.get("digest", "")
             if digest != current_digest and current_digest in bars:
                 bars[current_digest].close()
@@ -285,6 +326,12 @@ class LLM:
                 bars[digest].update(completed - bars[digest].n)
 
             current_digest = digest
+
+        if source != self.model_name:
+            # Ollama's own default for num_ctx is 4096 on small GPUs, which cuts big tables
+            self.client.create(
+                model=self.model_name, from_=source, parameters={"num_ctx": 8192}
+            )
 
     def _get_provider_name(self, model_name: str) -> str:
         """Get the provider name for a given model name."""
@@ -321,6 +368,8 @@ class LLM:
             return await self._mistral(base64_encoded)
         elif self.provider == "indra":
             return self._indra(base64_encoded)
+        elif self.provider == "paddle":
+            return self._paddle(base64_encoded)
 
     async def generate_markdown(
         self,
@@ -664,3 +713,39 @@ class LLM:
                 return self._indra_reader.ocr(image).markdown or ""
         except Exception as e:
             raise LLMError(f"Indra Model processing failed: {str(e) or repr(e)}")
+
+    def _paddle(self, base64_encoded: str) -> str:
+        """Read a base64-encoded image with PaddleOCR and the model in Ollama."""
+        try:
+            png = np.frombuffer(base64.b64decode(base64_encoded), np.uint8)
+            image = cv2.imdecode(png, cv2.IMREAD_COLOR)
+            with self._paddle_lock, TemporaryDirectory() as folder:
+                (page,) = self._paddle_reader.predict(image)
+                # `page.markdown` has HTML around titles and pictures, but a saved file can go without
+                page.save_to_markdown(
+                    f"{folder}/page.md", pretty=False, show_formula_number=True
+                )
+                text = Path(folder, "page.md").read_text(encoding="utf-8")
+
+            for block in page.json["res"]["parsing_res_list"]:
+                content = block["block_content"]
+                # PaddleOCR makes a paragraph of each line, so put the line breaks back
+                text = text.replace(content.replace("\n", "\n\n"), content)
+
+                # On dense forms the model repeats one mark until its limit, which leaves one row
+                top, bottom = block["block_bbox"][1::2]
+                if (
+                    block["block_label"] == "table"
+                    and content.count("<tr>") < 2
+                    and bottom - top > len(image) / 4
+                ):
+                    self._warn_incomplete("a table or form was too dense")
+
+            # Each picture leaves a link to a file in that folder
+            text = re.sub(r"!\[[^\]]*\]\(imgs/[^)]*\)\n*|<img [^>]*>", "", text)
+            # Viewers show "$x$" as an equation, but not "$ x $"
+            return re.sub(
+                r"(?m)(^|[ (-]|\S(?= \$ \^)) \$ ([^$\n]+?) \$(?!\$)", r"\1$\2$", text
+            )
+        except Exception as e:
+            raise LLMError(f"PaddleOCR Model processing failed: {str(e) or repr(e)}")

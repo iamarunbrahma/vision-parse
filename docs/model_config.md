@@ -10,6 +10,8 @@ Pass the following configuration settings to `ollama_config` parameter while ini
 | OLLAMA_KEEP_ALIVE | How long the model stays in memory, such as "10m" (by default, it's set to -1, which keeps it there) |
 | OLLAMA_HOST | Host URL for the Ollama server (by default, the `OLLAMA_HOST` environment variable, then http://localhost:11434 ) |
 
+`paddleocr-vl` uses only `OLLAMA_HOST`.
+
 For model-specific parameters (like temperature, top_p, etc.), please refer to the [Ollama Model Parameters documentation](https://github.com/ollama/ollama/blob/main/docs/modelfile.md#valid-parameters-and-values). You can pass model-specific parameters as additional kwargs to the `VisionParser` class, for example `num_ctx=16384` (by default, it's set to 8192), `num_gpu` for the number of layers on the GPU and `num_thread` for the number of CPU threads.
 
 `OLLAMA_NUM_PARALLEL` is a setting of the server, so set it where you start Ollama: `OLLAMA_NUM_PARALLEL=4 ollama serve`.
