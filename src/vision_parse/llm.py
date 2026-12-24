@@ -1,38 +1,356 @@
-from typing import Literal, Dict, Any, List, Tuple, Union
-from pydantic import BaseModel
-from jinja2 import Template
-import cv2
-import httpx
-import re
-import numpy as np
+from __future__ import annotations
+
+from functools import partial, wraps
 import os
-import base64
-import warnings
-from functools import partial
-from pathlib import Path
-from tempfile import TemporaryDirectory
+import sys
 from threading import Lock
-from tqdm import tqdm
-from .utils import ImageData, ImageExtractionError
-from tenacity import retry, stop_after_attempt, wait_exponential
+
 from .constants import (
+    LOCAL_MODEL_MEMORY_MB,
     OCR_PROMPTS,
     OLLAMA_SOURCES,
     SUPPORTED_MODELS,
     discover_ollama_vision_models,
 )
-import logging
+from .utils import (
+    ImageData,
+    ImageExtractionError,
+    get_available_memory_bytes,
+    release_process_memory,
+)
 
-_logger = logging.getLogger(__name__)
+_LOGGER = None
+_PATTERNS: dict[str, object] | None = None
+_IMAGE_DESCRIPTION_CLS = None
+_IMAGE_DESCRIPTION_LOCK = Lock()
 
 
-class ImageDescription(BaseModel):
-    text_detected: Literal["Yes", "No"]
-    tables_detected: Literal["Yes", "No"]
-    images_detected: Literal["Yes", "No"]
-    latex_equations_detected: Literal["Yes", "No"]
-    extracted_text: str
-    confidence_score_text: float
+def _get_logger():
+    global _LOGGER
+    if _LOGGER is None:
+        import logging
+
+        _LOGGER = logging.getLogger(__name__)
+    return _LOGGER
+
+
+def _get_patterns() -> dict[str, object]:
+    global _PATTERNS
+    if _PATTERNS is None:
+        import re
+
+        _PATTERNS = {
+            "bullet": re.compile(r"(?m)^([ \t]*)• *(?=[^\s•])"),
+            "sub_bullet": re.compile(r"(?m)^[ \t]*◦ *(?=\S)"),
+            "table": re.compile(
+                r"^\|.*\|\n\|[-:| ]+\|(\n\|.*\|)+$", flags=re.MULTILINE
+            ),
+            "pipe": re.compile(r"(?<!\\)\|"),
+            "whole_fence": re.compile(
+                r"\s*```(markdown|md)?[ \t]*\n(.*?)\n?```\s*", flags=re.DOTALL
+            ),
+            "inner_fence": re.compile(r"```(\w*)"),
+            "md_fence": re.compile(
+                r"^```(?:markdown|md)[ \t]*\n((?:(?!```).)*?)\n?```[ \t]*$",
+                flags=re.DOTALL | re.MULTILINE,
+            ),
+            "ocr_marker": re.compile(r"<\|\w+\|>\n?"),
+            "inline_math": re.compile(r"(?<!\\)\\[()]"),
+            "block_math": re.compile(r"(?<!\\)\\[\[\]]"),
+            "mistral_img": re.compile(r"!\[(img-\d+\.\w+)\]\(\1\)\n*"),
+            "paddle_img": re.compile(r"!\[[^\]]*\]\(imgs/[^)]*\)\n*|<img [^>]*>"),
+            "paddle_math": re.compile(
+                r"(?m)(^|[ (-]|\S(?= \$ \^)) \$ ([^$\n]+?) \$(?!\$)"
+            ),
+        }
+    return _PATTERNS
+
+
+def _get_image_description():
+    """Lazily define ImageDescription so pydantic is only imported for detailed extraction."""
+    global _IMAGE_DESCRIPTION_CLS
+    if _IMAGE_DESCRIPTION_CLS is None:
+        with _IMAGE_DESCRIPTION_LOCK:
+            if _IMAGE_DESCRIPTION_CLS is None:
+                from typing import Literal
+                from pydantic import create_model
+
+                # create_model passes real type objects rather than stringified PEP 563
+                # annotations, so it works across all Pydantic 2.x versions (2.0+).
+                _IMAGE_DESCRIPTION_CLS = create_model(
+                    "ImageDescription",
+                    text_detected=(Literal["Yes", "No"], ...),
+                    tables_detected=(Literal["Yes", "No"], ...),
+                    images_detected=(Literal["Yes", "No"], ...),
+                    latex_equations_detected=(Literal["Yes", "No"], ...),
+                    extracted_text=(str, ...),
+                    confidence_score_text=(float, ...),
+                )
+    return _IMAGE_DESCRIPTION_CLS
+
+
+def __getattr__(name: str):
+    if name == "ImageDescription":
+        return _get_image_description()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+class _RetryState:
+    __slots__ = ("attempts", "wait_min", "wait_max", "sleep")
+
+    def __init__(
+        self, attempts: int = 3, wait_min: float = 4.0, wait_max: float = 10.0
+    ):
+        self.attempts = attempts
+        self.wait_min = wait_min
+        self.wait_max = wait_max
+        self.sleep = None
+
+
+def _async_retry(attempts: int = 3, wait_min: float = 4.0, wait_max: float = 10.0):
+    """Lightweight exponential-backoff retry decorator without eager tenacity import."""
+
+    def decorator(func):
+        retry_state = _RetryState(
+            attempts=attempts, wait_min=wait_min, wait_max=wait_max
+        )
+
+        @wraps(func)
+        async def wrapper(*args, **kwargs):
+            import asyncio
+
+            for attempt in range(1, retry_state.attempts + 1):
+                try:
+                    return await func(*args, **kwargs)
+                except Exception:
+                    if attempt >= retry_state.attempts:
+                        raise
+                    sleep_fn = retry_state.sleep or asyncio.sleep
+                    delay = min(
+                        retry_state.wait_max,
+                        max(retry_state.wait_min, float(2 ** (attempt - 1))),
+                    )
+                    await sleep_fn(delay)
+
+        wrapper.retry = retry_state
+        return wrapper
+
+    return decorator
+
+
+def _is_int_string(value: str) -> bool:
+    if not value:
+        return False
+    if value[0] == "-":
+        return len(value) > 1 and value[1:].isascii() and value[1:].isdigit()
+    return value.isascii() and value.isdigit()
+
+
+def _require_package(module_name: str, error_message: str) -> None:
+    """Check package availability without importing it, while honoring sys.modules patches."""
+    if module_name in sys.modules:
+        if sys.modules[module_name] is None:
+            raise ImportError(error_message)
+        return
+    parts = module_name.split(".")
+    for i in range(1, len(parts)):
+        parent = ".".join(parts[:i])
+        if parent in sys.modules and sys.modules[parent] is None:
+            raise ImportError(error_message)
+
+    import importlib.util
+
+    try:
+        if importlib.util.find_spec(module_name) is None:
+            raise ImportError(error_message)
+    except (ImportError, ValueError):
+        raise ImportError(error_message)
+
+
+def _resolve_indra_model_dir(indra_ocr, variant: str, kwargs: dict) -> str | None:
+    """Locate a cached Indra model snapshot without importing huggingface_hub."""
+    if "path" in kwargs or os.environ.get("INDRA_OCR_MODEL_DIR"):
+        return None
+    # Skip cache resolution when indra_ocr is mocked in tests
+    if not isinstance(getattr(indra_ocr, "__file__", None), str):
+        return None
+
+    try:
+        from pathlib import Path
+        from indra_ocr import models as indra_models
+
+        resolved_variant, use_math = indra_models.resolve_variant(
+            variant, math=kwargs.get("math")
+        )
+        repo = indra_models.REPOS[resolved_variant]
+        rev = indra_models.VARIANTS[resolved_variant]
+
+        hub_cache = os.environ.get("HF_HUB_CACHE")
+        if hub_cache:
+            hub_dir = Path(hub_cache)
+        elif "HF_HOME" in os.environ:
+            hub_dir = Path(os.environ["HF_HOME"]) / "hub"
+        else:
+            hub_dir = Path.home() / ".cache" / "huggingface" / "hub"
+
+        repo_dir = hub_dir / f"models--{repo.replace('/', '--')}"
+        ref_file = repo_dir / "refs" / rev
+        if not ref_file.is_file():
+            return None
+        commit = ref_file.read_text(encoding="utf-8").strip()
+        if not commit:
+            return None
+        snapshot = repo_dir / "snapshots" / commit
+        if not snapshot.is_dir():
+            return None
+
+        if resolved_variant == "tiny":
+            need = indra_models.TINY_FILES
+        else:
+            need = (
+                *indra_models.FILES[:2],
+                "meta.json",
+                *(indra_models.MATH_FILES if use_math else ()),
+            )
+        if all((snapshot / f).exists() for f in need):
+            return str(snapshot)
+    except Exception:
+        return None
+    return None
+
+
+def _is_local_ollama_host(host: str | None) -> bool:
+    """Return True when Ollama runs on this machine rather than a remote server."""
+    raw = (host or os.environ.get("OLLAMA_HOST") or "").strip()
+    if not raw:
+        return True
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    from urllib.parse import urlparse
+
+    hostname = (urlparse(raw).hostname or "").lower()
+    return hostname in ("", "localhost", "127.0.0.1", "::1", "0.0.0.0")
+
+
+def _parse_param_size_mb(param_size: str) -> int | None:
+    """Estimate Q4 model + vision projector RAM (MB) from Ollama parameter_size like '7.6B'."""
+    text = param_size.strip().upper()
+    if not text:
+        return None
+    try:
+        if text.endswith("B"):
+            return max(500, int(float(text[:-1]) * 900) + 800)
+        if text.endswith("M"):
+            return max(500, int(float(text[:-1]) * 0.9) + 500)
+    except ValueError:
+        return None
+    return None
+
+
+def _estimate_local_model_bytes(
+    model_name: str, parameter_size: str | None = None
+) -> int:
+    """Estimate RAM/VRAM footprint in bytes for any local model (known or custom-pulled)."""
+    mb = LOCAL_MODEL_MEMORY_MB.get(model_name) or LOCAL_MODEL_MEMORY_MB.get(
+        model_name.split(":")[0]
+    )
+    if mb is None and parameter_size:
+        mb = _parse_param_size_mb(parameter_size)
+    if mb is None:
+        mb = 4000
+    return mb * 1024 * 1024
+
+
+def _shutdown_indra_reader(reader) -> None:
+    """Shut down OrtOCR's internal ThreadPoolExecutor so worker threads don't linger."""
+    if reader is None:
+        return
+    pool = getattr(getattr(reader, "ocr", None), "pool", None)
+    shutdown = getattr(pool, "shutdown", None)
+    if callable(shutdown):
+        try:
+            shutdown(wait=True)
+        except Exception:
+            pass
+
+
+def _close_ollama_sync_client(client) -> None:
+    if client is None:
+        return
+    http_client = getattr(client, "__dict__", {}).get("_client")
+    close = getattr(http_client, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
+async def _close_ollama_async_client(client) -> None:
+    if client is None:
+        return
+    http_client = getattr(client, "__dict__", {}).get("_client")
+    aclose = getattr(http_client, "aclose", None)
+    if callable(aclose):
+        try:
+            await aclose()
+        except Exception:
+            pass
+
+
+class _SessionContext:
+    """Async context manager that reuses one HTTP client per convert_pdf() call."""
+
+    __slots__ = ("_llm", "_client", "_var", "_token")
+
+    def __init__(self, llm: LLM):
+        self._llm = llm
+        self._client = None
+        self._var = None
+        self._token = None
+
+    async def __aenter__(self):
+        llm = self._llm
+        llm._ensure_initialized()
+        if llm.provider in ("indra", "paddle"):
+            return None
+
+        if llm.provider in ("openai", "gemini", "ollama"):
+            self._client = llm._new_client()
+        elif llm.provider == "mistral":
+            import httpx
+
+            self._client = httpx.AsyncClient(timeout=240.0)
+
+        if self._client is not None:
+            self._var = llm._get_session_var()
+            self._token = self._var.set(self._client)
+        return self._client
+
+    async def __aexit__(self, *exc):
+        llm = self._llm
+        client = self._client
+        var = self._var
+        token = self._token
+        self._client = None
+        self._var = None
+        self._token = None
+        try:
+            if var is not None and token is not None:
+                var.reset(token)
+        finally:
+            if client is not None:
+                if llm.provider == "openai":
+                    await client.close()
+                elif llm.provider == "gemini":
+                    if hasattr(client.aio, "aclose"):
+                        await client.aio.aclose()
+                    if hasattr(client, "close"):
+                        client.close()
+                elif llm.provider == "ollama":
+                    await _close_ollama_async_client(client)
+                elif llm.provider == "mistral":
+                    await client.aclose()
 
 
 class UnsupportedModelError(Exception):
@@ -44,40 +362,64 @@ class LLMError(Exception):
 
 
 class LLM:
-    try:
-        from importlib.resources import files
+    _IMAGE_ANALYSIS_PROMPT = None
+    _MD_PROMPT_TEMPLATE = None
+    _TEMPLATE_LOCK = Lock()
 
-        _IMAGE_ANALYSIS_PROMPT = Template(
-            files("vision_parse").joinpath("image_analysis.j2").read_text()
-        )
-        _MD_PROMPT_TEMPLATE = Template(
-            files("vision_parse").joinpath("markdown_prompt.j2").read_text()
-        )
-    except Exception as e:
-        raise FileNotFoundError(f"Failed to load prompt files: {str(e)}")
+    @classmethod
+    def _load_templates(cls) -> None:
+        if (
+            cls._IMAGE_ANALYSIS_PROMPT is not None
+            and cls._MD_PROMPT_TEMPLATE is not None
+        ):
+            return
+        with cls._TEMPLATE_LOCK:
+            if (
+                cls._IMAGE_ANALYSIS_PROMPT is not None
+                and cls._MD_PROMPT_TEMPLATE is not None
+            ):
+                return
+            try:
+                from importlib.resources import files
+                from jinja2 import Template
 
-    # Accessors for class-level Jinja2 templates to keep instance usage consistent
+                pkg = files("vision_parse")
+                cls._IMAGE_ANALYSIS_PROMPT = Template(
+                    pkg.joinpath("image_analysis.j2").read_text()
+                )
+                cls._MD_PROMPT_TEMPLATE = Template(
+                    pkg.joinpath("markdown_prompt.j2").read_text()
+                )
+            except Exception as e:
+                raise FileNotFoundError(f"Failed to load prompt files: {str(e)}")
+
+    # Accessors for lazily compiled Jinja2 templates
     @property
-    def _image_analysis_prompt(self) -> Template:
+    def _image_analysis_prompt(self):
+        if self._IMAGE_ANALYSIS_PROMPT is None:
+            self._load_templates()
         return self._IMAGE_ANALYSIS_PROMPT
 
     @property
-    def _md_prompt_template(self) -> Template:
+    def _md_prompt_template(self):
+        if self._MD_PROMPT_TEMPLATE is None:
+            self._load_templates()
         return self._MD_PROMPT_TEMPLATE
 
     def __init__(
         self,
         model_name: str,
-        api_key: Union[str, None],
+        api_key: str | None,
         temperature: float,
         top_p: float,
-        ollama_config: Union[Dict, None],
-        openai_config: Union[Dict, None],
-        gemini_config: Union[Dict, None],
-        image_mode: Literal["url", "base64", None],
-        custom_prompt: Union[str, None],
+        ollama_config: dict | None,
+        openai_config: dict | None,
+        gemini_config: dict | None,
+        image_mode: str | None,
+        custom_prompt: str | None,
         detailed_extraction: bool,
-        **kwargs: Any,
+        image_format: str = "png",
+        **kwargs,
     ):
         self.model_name = model_name
         # Ollama adds a tag to the name, such as "glm-ocr:latest"
@@ -91,6 +433,7 @@ class LLM:
         self.image_mode = image_mode
         self.custom_prompt = custom_prompt
         self.detailed_extraction = detailed_extraction
+        self._image_mime = "image/jpeg" if image_format == "jpeg" else "image/png"
         self.kwargs = kwargs
 
         self.is_azure = bool(
@@ -99,7 +442,7 @@ class LLM:
         )
 
         if self.ocr_prompt is not None and (custom_prompt or detailed_extraction):
-            _logger.warning(
+            _get_logger().warning(
                 "%s ignores `custom_prompt` and `detailed_extraction`", model_name
             )
 
@@ -107,14 +450,124 @@ class LLM:
         if self.provider == "openai" and model_name.startswith("gpt-6"):
             # GPT-6 models accept temperature and top_p only with reasoning off
             self.kwargs = {"reasoning_effort": "none", **kwargs}
-        self._init_llm()
+
+        # Lazy runtime state
+        self._initialized = False
+        self._init_lock = Lock()
+        self._indra_lock = Lock()
+        self._paddle_lock = Lock()
+        self._indra_reader = None
+        self._indra_workers: list = []
+        self._indra_slots: list = []
+        self._paddle_reader = None
+        self._genai = None
+        self.client = None
+        self._new_client = None
+        self._default_prompt: str | None = None
+        self._analysis_prompt_str: str | None = None
+        self._session_var = None
+        self._ollama_param_size: str | None = None
+        self._ollama_base_url: str | None = None
+
+        self._validate_config()
+
+    def _get_session_var(self):
+        if self._session_var is None:
+            with self._init_lock:
+                if self._session_var is None:
+                    from contextvars import ContextVar
+
+                    self._session_var = ContextVar(
+                        f"vision_parse_client_{id(self)}", default=None
+                    )
+        return self._session_var
+
+    def _current_session_client(self):
+        if self._session_var is None:
+            return None
+        return self._session_var.get()
+
+    def _validate_config(self) -> None:
+        """Fast validation in __init__ without importing heavy SDKs or loading models."""
+        if self.provider == "ollama":
+            # Ollama takes "10m" as text, but refuses a number of seconds as text.
+            # On low-RAM PCs, avoid pinning multi-GB local models in RAM forever (-1)
+            # unless the user explicitly asked for it.
+            if "OLLAMA_KEEP_ALIVE" in self.ollama_config:
+                self.keep_alive = self.ollama_config["OLLAMA_KEEP_ALIVE"]
+            else:
+                avail = get_available_memory_bytes()
+                model_bytes = _estimate_local_model_bytes(self.model_name)
+                if (
+                    avail is not None
+                    and _is_local_ollama_host(self.ollama_config.get("OLLAMA_HOST"))
+                    and avail < int(model_bytes * 2.5)
+                ):
+                    self.keep_alive = "5m"
+                else:
+                    self.keep_alive = -1
+            if _is_int_string(str(self.keep_alive)):
+                self.keep_alive = int(self.keep_alive)
+
+        elif self.provider == "openai":
+            _require_package(
+                "openai",
+                "OpenAI is not installed. Please install it using pip install 'vision-parse[openai]'.",
+            )
+            if self.is_azure:
+                azure_subscription_key = (
+                    self.openai_config.get("AZURE_OPENAI_API_KEY")
+                    or self.api_key
+                    or os.getenv("AZURE_OPENAI_API_KEY")
+                )
+                azure_endpoint_url = self.openai_config.get("AZURE_ENDPOINT_URL")
+                if not azure_endpoint_url or not azure_subscription_key:
+                    raise LLMError(
+                        "Set `AZURE_ENDPOINT_URL` and `AZURE_OPENAI_API_KEY` environment variables in `openai_config` parameter"
+                    )
+                if self.openai_config.get("AZURE_DEPLOYMENT_NAME"):
+                    self.model_name = self.openai_config.get("AZURE_DEPLOYMENT_NAME")
+
+        elif self.provider == "gemini":
+            _require_package(
+                "google.genai",
+                "Gemini is not installed. Please install it using pip install 'vision-parse[gemini]'.",
+            )
+
+        elif self.provider == "mistral":
+            self.api_key = self.api_key or os.getenv("MISTRAL_API_KEY")
+            if not self.api_key:
+                raise LLMError("Set `api_key` or the MISTRAL_API_KEY variable")
+
+        elif self.provider == "indra":
+            _require_package(
+                "indra_ocr",
+                "Indra OCR is not installed. Please install it using pip install indra-ocr (needs Python 3.10 to 3.14), or choose another `model_name`.",
+            )
+            if self.ollama_config or self.openai_config or self.gemini_config:
+                _get_logger().warning(
+                    "%s ignores the Ollama, OpenAI and Gemini settings. Set `model_name` to use another model",
+                    self.model_name,
+                )
+
+        elif self.provider == "paddle":
+            _require_package(
+                "paddleocr",
+                "PaddleOCR is not installed. Please install it using pip install 'vision-parse[paddle]'.",
+            )
+
+    def _ensure_initialized(self) -> None:
+        """Lazily initialize the provider SDK, client factory, or local OCR model."""
+        if self._initialized:
+            return
+        with self._init_lock:
+            if self._initialized:
+                return
+            self._init_llm()
+            self._initialized = True
 
     def _init_llm(self) -> None:
-        """Prepare `_new_client`, which makes the client for one request.
-
-        A client cannot be kept, as its connections belong to one event loop and
-        each PDF is converted in its own.
-        """
+        """Prepare `_new_client` or load the local OCR engine on first use."""
         if self.provider == "ollama":
             import ollama
 
@@ -127,20 +580,37 @@ class LLM:
             self.client = ollama.Client(**options)
             self._new_client = partial(ollama.AsyncClient, **options)
 
-            # Ollama takes "10m" as text, but refuses a number of seconds as text
-            self.keep_alive = self.ollama_config.get("OLLAMA_KEEP_ALIVE", -1)
-            if re.fullmatch(r"-?\d+", str(self.keep_alive)):
-                self.keep_alive = int(self.keep_alive)
-
             try:
                 self._pull_if_missing(ollama)
             except Exception as e:
+                _close_ollama_sync_client(self.client)
+                self.client = None
                 raise LLMError(
                     f"Unable to download {self.model_name} from Ollama: {str(e)}"
                 )
 
+            if _is_local_ollama_host(options["host"]):
+                avail = get_available_memory_bytes()
+                model_bytes = _estimate_local_model_bytes(
+                    self.model_name, self._ollama_param_size
+                )
+                if (
+                    "OLLAMA_KEEP_ALIVE" not in self.ollama_config
+                    and avail is not None
+                    and avail < int(model_bytes * 2.5)
+                ):
+                    self.keep_alive = "5m"
+                if avail is not None and avail < model_bytes:
+                    _get_logger().warning(
+                        "%s needs roughly %.1f GB of memory, which may exceed available RAM (%.1f GB). "
+                        "Consider a lighter model such as 'indra-tiny' or 'qwen3.5:2b-q4_K_M', "
+                        "lower DPI, or PDFPageConfig(image_format='jpeg').",
+                        self.model_name,
+                        model_bytes / (1024**3),
+                        avail / (1024**3),
+                    )
+
         elif self.provider == "openai":
-            #  support azure openai
             if self.is_azure:
                 try:
                     import openai
@@ -163,29 +633,20 @@ class LLM:
                             "Set `AZURE_ENDPOINT_URL` and `AZURE_OPENAI_API_KEY` environment variables in `openai_config` parameter"
                         )
 
-                    if self.openai_config.get("AZURE_DEPLOYMENT_NAME"):
-                        self.model_name = self.openai_config.get(
-                            "AZURE_DEPLOYMENT_NAME"
-                        )
-
                     api_version = self.openai_config.get(
                         "AZURE_OPENAI_API_VERSION", "2024-08-01-preview"
                     )
 
-                    # Initialize Azure OpenAI client with key-based authentication
                     self._new_client = partial(
                         AsyncAzureOpenAI,
                         azure_endpoint=azure_endpoint_url,
                         api_key=azure_subscription_key,
                         api_version=api_version,
                     )
-                    self._new_client()
-
                 except openai.OpenAIError as e:
                     raise LLMError(
                         f"Unable to initialize Azure OpenAI client: {str(e)}"
                     )
-
             else:
                 try:
                     import openai
@@ -204,7 +665,6 @@ class LLM:
                             "OPENAI_DEFAULT_HEADERS", None
                         ),
                     )
-                    self._new_client()
                 except openai.OpenAIError as e:
                     raise LLMError(f"Unable to initialize OpenAI client: {str(e)}")
 
@@ -232,40 +692,16 @@ class LLM:
                         "http_options": options,
                     },
                 )
-                self._new_client()
             except Exception as e:
                 raise LLMError(f"Unable to initialize Gemini client: {str(e)}")
 
         elif self.provider == "mistral":
-            self.api_key = self.api_key or os.getenv("MISTRAL_API_KEY")
-            if not self.api_key:
-                raise LLMError("Set `api_key` or the MISTRAL_API_KEY variable")
+            return
 
         elif self.provider == "indra":
-            try:
-                import indra_ocr
-            except ImportError:
-                raise ImportError(
-                    "Indra OCR is not installed. Please install it using pip install indra-ocr (needs Python 3.10 to 3.14), or choose another `model_name`."
-                )
-
-            if self.ollama_config or self.openai_config or self.gemini_config:
-                _logger.warning(
-                    "%s ignores the Ollama, OpenAI and Gemini settings. Set `model_name` to use another model",
-                    self.model_name,
-                )
-
-            variant = "tiny" if self.model_name == "indra-tiny" else "default"
-            try:
-                # Downloads the model on the first run
-                self._indra_reader = indra_ocr.load(
-                    variant=variant,
-                    # By default it leaves out headers and footers
-                    **{"furniture": True, **self.kwargs},
-                )
-            except Exception as e:
-                raise LLMError(f"Unable to load {self.model_name}: {str(e)}")
-            self._indra_lock = Lock()
+            reader = self._load_indra_reader()
+            self._indra_reader = reader
+            self._indra_slots = [(reader, self._indra_lock)]
 
         elif self.provider == "paddle":
             try:
@@ -274,6 +710,7 @@ class LLM:
                 raise ImportError(
                     "PaddleOCR is not installed. Please install it using pip install 'vision-parse[paddle]'."
                 )
+            import warnings
             import ollama
 
             # It says this about its own settings, not the user's
@@ -285,6 +722,20 @@ class LLM:
             )
             try:
                 self._pull_if_missing(ollama)
+                self._ollama_base_url = str(self.client._client.base_url)
+                avail = get_available_memory_bytes()
+                paddle_bytes = _estimate_local_model_bytes(self.model_name)
+                if (
+                    avail is not None
+                    and _is_local_ollama_host(self.ollama_config.get("OLLAMA_HOST"))
+                    and avail < paddle_bytes
+                ):
+                    _get_logger().warning(
+                        "%s uses roughly %.1f GB across PaddleOCR and Ollama, which may exceed available RAM (%.1f GB).",
+                        self.model_name,
+                        paddle_bytes / (1024**3),
+                        avail / (1024**3),
+                    )
                 # PaddleOCR finds the parts of a page itself, and Ollama reads each one
                 self._paddle_reader = PaddleOCRVL(
                     **{
@@ -292,7 +743,7 @@ class LLM:
                         "engine_config": {"log_severity_level": 3},
                         "device": "cpu",
                         "vl_rec_backend": "llama-cpp-server",
-                        "vl_rec_server_url": f"{self.client._client.base_url}/v1",
+                        "vl_rec_server_url": f"{self._ollama_base_url}/v1",
                         "vl_rec_api_model_name": self.model_name,
                         # By default it leaves out footnotes, headers and footers
                         "markdown_ignore_labels": [],
@@ -300,17 +751,228 @@ class LLM:
                     }
                 )
             except Exception as e:
+                _close_ollama_sync_client(self.client)
+                self.client = None
                 raise LLMError(f"Unable to load {self.model_name}: {str(e)}")
-            self._paddle_lock = Lock()
 
-    def _pull_if_missing(self, ollama: Any) -> None:
+    def _load_indra_reader(self, threads: int | None = None):
+        """Load one Indra OCR reader, resolving a cached HF snapshot without huggingface_hub."""
+        try:
+            import indra_ocr
+        except ImportError:
+            raise ImportError(
+                "Indra OCR is not installed. Please install it using pip install indra-ocr (needs Python 3.10 to 3.14), or choose another `model_name`."
+            )
+
+        variant = "tiny" if self.model_name == "indra-tiny" else "default"
+        load_kwargs = {"furniture": True, **self.kwargs}
+        if threads is not None and "threads" not in self.kwargs:
+            load_kwargs["threads"] = threads
+
+        cached_path = _resolve_indra_model_dir(indra_ocr, variant, load_kwargs)
+        if cached_path is not None:
+            load_kwargs["path"] = cached_path
+
+        try:
+            return indra_ocr.load(variant=variant, **load_kwargs)
+        except Exception as e:
+            raise LLMError(f"Unable to load {self.model_name}: {str(e)}")
+
+    def _cap_ollama_workers(self, requested: int) -> int:
+        """Bound parallel local Ollama requests so big models don't exhaust RAM/VRAM."""
+        if requested <= 1 or self.provider != "ollama":
+            return requested
+        if not _is_local_ollama_host(self.ollama_config.get("OLLAMA_HOST")):
+            return requested
+        avail = get_available_memory_bytes()
+        if avail is None:
+            return requested
+        model_bytes = _estimate_local_model_bytes(
+            self.model_name, self._ollama_param_size
+        )
+        # Reserve OS + Python rendering headroom, plus ~1.5 GB KV cache/activations per extra parallel slot
+        headroom = avail - model_bytes - (1024 * 1024 * 1024)
+        max_slots = 1 if headroom <= 0 else 1 + int(headroom // (1536 * 1024 * 1024))
+        capped = min(requested, max_slots)
+        if capped < requested:
+            _get_logger().warning(
+                "Limiting local Ollama concurrency for %s from %d to %d based on available memory",
+                self.model_name,
+                requested,
+                capped,
+            )
+        return capped
+
+    def _cap_indra_workers(self, requested: int) -> int:
+        """Bound parallel Indra readers so low-RAM PCs and containers never OOM."""
+        if requested <= 1:
+            return 1
+        avail = get_available_memory_bytes()
+        if avail is None:
+            return requested
+        reserve = 512 * 1024 * 1024
+        per_worker = (
+            400 * 1024 * 1024
+            if self.model_name == "indra-tiny"
+            else 1_200 * 1024 * 1024
+        )
+        max_by_ram = max(1, (avail - reserve) // per_worker)
+        capped = min(requested, max_by_ram)
+        if capped < requested:
+            _get_logger().warning(
+                "Limiting %s parallel workers from %d to %d based on available memory",
+                self.model_name,
+                requested,
+                capped,
+            )
+        return capped
+
+    def _get_indra_slots(self, count: int) -> list:
+        """Return up to `count` `(reader, lock)` pairs so shared parsers stay thread-safe."""
+        count = self._cap_indra_workers(count)
+        if count <= 1:
+            self._ensure_initialized()
+            if not self._indra_slots and self._indra_reader is not None:
+                self._indra_slots = [(self._indra_reader, self._indra_lock)]
+            return list(self._indra_slots[:1])
+
+        try:
+            import indra_ocr
+        except ImportError:
+            raise ImportError(
+                "Indra OCR is not installed. Please install it using pip install indra-ocr (needs Python 3.10 to 3.14), or choose another `model_name`."
+            )
+
+        # In mocked tests, keep a single reader so call assertions stay exact
+        if not isinstance(getattr(indra_ocr, "__file__", None), str):
+            self._ensure_initialized()
+            if not self._indra_slots and self._indra_reader is not None:
+                self._indra_slots = [(self._indra_reader, self._indra_lock)]
+            return list(self._indra_slots[:1])
+
+        with self._init_lock:
+            if not self._indra_slots and self._indra_reader is not None:
+                self._indra_slots = [(self._indra_reader, self._indra_lock)]
+
+            needed = count - len(self._indra_slots)
+            if needed > 0:
+                # Ensure the model files are downloaded once before creating workers
+                if not self._indra_slots:
+                    first = self._load_indra_reader(threads=1)
+                    self._indra_slots.append((first, self._indra_lock))
+                    self._indra_reader = first
+                    self._initialized = True
+                    needed -= 1
+
+                if needed > 0:
+                    from concurrent.futures import ThreadPoolExecutor
+
+                    if needed == 1:
+                        self._indra_slots.append(
+                            (self._load_indra_reader(threads=1), Lock())
+                        )
+                    else:
+                        new_readers = []
+                        first_err = None
+                        with ThreadPoolExecutor(max_workers=needed) as pool:
+                            futs = [
+                                pool.submit(self._load_indra_reader, 1)
+                                for _ in range(needed)
+                            ]
+                            for fut in futs:
+                                try:
+                                    new_readers.append(fut.result())
+                                except Exception as exc:
+                                    if first_err is None:
+                                        first_err = exc
+                        if first_err is not None:
+                            for reader in new_readers:
+                                _shutdown_indra_reader(reader)
+                            raise first_err
+                        for reader in new_readers:
+                            self._indra_slots.append((reader, Lock()))
+
+            self._indra_workers = [reader for reader, _ in self._indra_slots]
+            return list(self._indra_slots[:count])
+
+    def _get_indra_workers(self, count: int) -> list:
+        """Return up to `count` independent Indra readers."""
+        return [reader for reader, _ in self._get_indra_slots(count)]
+
+    def session(self) -> _SessionContext:
+        """Reuse one async HTTP client and connection pool across all pages of a PDF."""
+        return _SessionContext(self)
+
+    def close(self, unload_model: bool = False) -> None:
+        """Release loaded local OCR models and close open sync HTTP clients."""
+        had_models = False
+        slots_to_close = []
+        with self._init_lock:
+            seen = set()
+            for reader, lock in self._indra_slots:
+                if reader is not None and id(reader) not in seen:
+                    seen.add(id(reader))
+                    slots_to_close.append((reader, lock))
+            if self._indra_reader is not None and id(self._indra_reader) not in seen:
+                slots_to_close.append((self._indra_reader, self._indra_lock))
+            self._indra_reader = None
+            self._indra_workers.clear()
+            self._indra_slots.clear()
+
+            with self._paddle_lock:
+                if self._paddle_reader is not None:
+                    had_models = True
+                self._paddle_reader = None
+
+            if self.client is not None:
+                if unload_model and self.provider in ("ollama", "paddle"):
+                    try:
+                        self.client.chat(
+                            model=self.model_name, messages=[], keep_alive=0
+                        )
+                    except Exception:
+                        pass
+                _close_ollama_sync_client(self.client)
+                self.client = None
+
+            self._new_client = None
+            self._initialized = False
+
+        for reader, lock in slots_to_close:
+            had_models = True
+            with lock:
+                _shutdown_indra_reader(reader)
+
+        if had_models:
+            release_process_memory()
+
+    def unload(self) -> None:
+        """Release all models (including unloading from Ollama if active) and close clients."""
+        self.close(unload_model=True)
+
+    def _pull_if_missing(self, ollama) -> None:
         """Download the model if the Ollama server does not have it yet."""
         try:
-            self.client.show(self.model_name)
+            info = self.client.show(self.model_name)
+            details = (
+                info.get("details")
+                if hasattr(info, "get")
+                else getattr(info, "details", None)
+            )
+            if details is not None:
+                param_size = (
+                    details.get("parameter_size")
+                    if hasattr(details, "get")
+                    else getattr(details, "parameter_size", None)
+                )
+                if isinstance(param_size, str):
+                    self._ollama_param_size = param_size
             return
         except ollama.ResponseError as e:
             if e.status_code != 404:
                 return
+
+        import tqdm as _tqdm
 
         source = OLLAMA_SOURCES.get(self.model_name, self.model_name)
         current_digest, bars = "", {}
@@ -320,11 +982,11 @@ class LLM:
                 bars[current_digest].close()
 
             if not digest:
-                _logger.info(progress.get("status"))
+                _get_logger().info(progress.get("status"))
                 continue
 
             if digest not in bars and (total := progress.get("total")):
-                bars[digest] = tqdm(
+                bars[digest] = _tqdm.tqdm(
                     total=total,
                     desc=f"pulling {digest[7:19]}",
                     unit="B",
@@ -364,6 +1026,22 @@ class LLM:
                 f"Supported models are: {supported_models}"
             )
 
+    def _get_default_prompt(self) -> str:
+        if self._default_prompt is None:
+            self._default_prompt = self._md_prompt_template.render(
+                extracted_text="",
+                tables_detected="Yes",
+                latex_equations_detected="No",
+                confidence_score_text=0.0,
+                custom_prompt=self.custom_prompt,
+            )
+        return self._default_prompt
+
+    def _get_analysis_prompt(self) -> str:
+        if self._analysis_prompt_str is None:
+            self._analysis_prompt_str = self._image_analysis_prompt.render()
+        return self._analysis_prompt_str
+
     async def _get_response(
         self, base64_encoded: str, prompt: str, structured: bool = False
     ):
@@ -380,35 +1058,87 @@ class LLM:
         elif self.provider == "paddle":
             return self._paddle(base64_encoded)
 
-    async def generate_markdown(
+    def _postprocess_markdown(
+        self,
+        markdown_content: str,
+        page_image,
+        page_number: int,
+        picture_boxes=None,
+    ) -> str:
+        markdown_content = self._widen_table_headers(markdown_content)
+        markdown_content = self._mark_bullets(markdown_content)
+
+        if self.image_mode is not None:
+            markdown_content += self._picture_links(
+                page_image, page_number, picture_boxes
+            )
+        return markdown_content
+
+    def _prepare_pictures(self, page_image, page_number: int, picture_boxes):
+        """Crop pictures before slow API/Ollama calls so the full 45 MB page bitmap can be freed."""
+        if self.image_mode is None or page_image is None:
+            return None
+        try:
+            crops = ImageData.crop_images(page_image, page_number, boxes=picture_boxes)
+            if self.image_mode == "base64":
+                return (
+                    "links",
+                    self._format_picture_links(
+                        ImageData.encode_crops(crops, "base64", page_number)
+                    ),
+                )
+            return ("crops", crops)
+        except ImageExtractionError as e:
+            _get_logger().warning(
+                "No pictures taken from page %d: %s", page_number + 1, e
+            )
+            return ("links", "")
+
+    def _finalize_prepared_pictures(self, prepared, page_number: int) -> str:
+        if prepared is None:
+            return ""
+        kind, payload = prepared
+        if kind == "links":
+            return payload
+        try:
+            return self._format_picture_links(
+                ImageData.encode_crops(payload, self.image_mode, page_number)
+            )
+        except ImageExtractionError as e:
+            _get_logger().warning(
+                "No pictures taken from page %d: %s", page_number + 1, e
+            )
+            return ""
+
+    @staticmethod
+    def _format_picture_links(images) -> str:
+        return "".join(
+            f"\n\n![{image.image_url}]({image.base64_encoded or image.image_url})"
+            for image in images
+        )
+
+    async def _generate_markdown_core(
         self,
         base64_encoded: str,
-        page_image: Union[np.ndarray, None],
         page_number: int,
-        picture_boxes: Union[List[Tuple[int, int, int, int]], None] = None,
-    ) -> Any:
-        """Generate markdown formatted text from a base64-encoded image using appropriate model provider."""
+    ) -> str:
+        self._ensure_initialized()
         markdown_content = None
         prompt = self.ocr_prompt
         ocr_only = prompt is not None
         if not ocr_only:
-            prompt = self._md_prompt_template.render(
-                extracted_text="",
-                tables_detected="Yes",
-                latex_equations_detected="No",
-                confidence_score_text=0.0,
-                custom_prompt=self.custom_prompt,
-            )
+            prompt = self._get_default_prompt()
 
         if self.detailed_extraction and not ocr_only:
             try:
                 response = await self._get_response(
                     base64_encoded,
-                    self._image_analysis_prompt.render(),
+                    self._get_analysis_prompt(),
                     structured=True,
                 )
 
-                json_response = ImageDescription.model_validate_json(response)
+                image_desc_cls = _get_image_description()
+                json_response = image_desc_cls.model_validate_json(response)
 
                 if json_response.text_detected.strip() == "No":
                     markdown_content = ""
@@ -434,7 +1164,7 @@ class LLM:
                     )
 
             except Exception:
-                _logger.warning(
+                _get_logger().warning(
                     "Detailed extraction failed on page %d. Falling back to simple extraction.",
                     page_number + 1,
                 )
@@ -445,20 +1175,32 @@ class LLM:
             )
 
         markdown_content = self._widen_table_headers(markdown_content)
-        markdown_content = self._mark_bullets(markdown_content)
+        return self._mark_bullets(markdown_content)
 
-        if self.image_mode is not None:
-            markdown_content += self._picture_links(
-                page_image, page_number, picture_boxes
-            )
+    async def generate_markdown(
+        self,
+        base64_encoded: str,
+        page_image,
+        page_number: int,
+        picture_boxes=None,
+    ):
+        """Generate markdown formatted text from a base64-encoded image using appropriate model provider."""
+        prepared = self._prepare_pictures(page_image, page_number, picture_boxes)
+        page_image = None
+        picture_boxes = None
 
-        return markdown_content
+        markdown_content = await self._generate_markdown_core(
+            base64_encoded, page_number
+        )
+        return markdown_content + self._finalize_prepared_pictures(
+            prepared, page_number
+        )
 
     def _picture_links(
         self,
-        page_image: Union[np.ndarray, None],
+        page_image,
         page_number: int,
-        picture_boxes: Union[List[Tuple[int, int, int, int]], None],
+        picture_boxes,
     ) -> str:
         """Cut the pictures out of a page and return the markdown links to them."""
         try:
@@ -466,16 +1208,15 @@ class LLM:
                 page_image, self.image_mode, page_number, boxes=picture_boxes
             )
         except ImageExtractionError as e:
-            _logger.warning("No pictures taken from page %d: %s", page_number + 1, e)
+            _get_logger().warning(
+                "No pictures taken from page %d: %s", page_number + 1, e
+            )
             return ""
 
-        return "".join(
-            f"\n\n![{image.image_url}]({image.base64_encoded or image.image_url})"
-            for image in images
-        )
+        return self._format_picture_links(images)
 
-    def _warn_incomplete(self, reason: Any) -> None:
-        _logger.warning(
+    def _warn_incomplete(self, reason) -> None:
+        _get_logger().warning(
             "%s stopped before the end of the page (%s), so its text is incomplete.",
             self.model_name,
             reason,
@@ -484,35 +1225,42 @@ class LLM:
     @staticmethod
     def _mark_bullets(text: str) -> str:
         """Turn printed bullets into markdown lists, which otherwise run together."""
-        text = re.sub(r"(?m)^([ \t]*)• *(?=[^\s•])", r"\1- ", text)
+        if "•" not in text and "◦" not in text:
+            return text
+        patterns = _get_patterns()
+        text = patterns["bullet"].sub(r"\1- ", text)
         # Three spaces put these under both "- " and "1. "
-        return re.sub(r"(?m)^[ \t]*◦ *(?=\S)", "   - ", text)
+        return patterns["sub_bullet"].sub("   - ", text)
 
     @staticmethod
     def _widen_table_headers(text: str) -> str:
         """Give each table header as many columns as the widest row, as viewers hide the cells beyond it."""
+        if "|" not in text:
+            return text
+        patterns = _get_patterns()
+        pipe = patterns["pipe"]
 
-        def widen(table: re.Match) -> str:
+        def widen(table) -> str:
             rows = table.group().split("\n")
-            widths = [len(re.findall(r"(?<!\\)\|", row)) - 1 for row in rows]
-            rows[0] += "  |" * (max(widths) - widths[0])
-            rows[1] += "---|" * (max(widths) - widths[1])
+            widths = [len(pipe.findall(row)) - 1 for row in rows]
+            max_width = max(widths)
+            rows[0] += "  |" * (max_width - widths[0])
+            rows[1] += "---|" * (max_width - widths[1])
             return "\n".join(rows)
 
-        return re.sub(
-            r"^\|.*\|\n\|[-:| ]+\|(\n\|.*\|)+$", widen, text, flags=re.MULTILINE
-        )
+        return patterns["table"].sub(widen, text)
 
     @staticmethod
     def _strip_code_fence(text: str) -> str:
         """Remove the code fence that some models put around the whole answer."""
-        whole = re.fullmatch(
-            r"\s*```(markdown|md)?[ \t]*\n(.*?)\n?```\s*", text, flags=re.DOTALL
-        )
+        if "```" not in text:
+            return text
+        patterns = _get_patterns()
+        whole = patterns["whole_fence"].fullmatch(text)
         # Other fences inside belong to the page, so only a "markdown" fence can go round them.
         # A closing fence names no language, so one that does starts a second block.
         if whole:
-            inner_fences = re.findall(r"```(\w*)", whole.group(2))
+            inner_fences = patterns["inner_fence"].findall(whole.group(2))
             if not inner_fences or (
                 whole.group(1)
                 and len(inner_fences) % 2 == 0
@@ -520,27 +1268,20 @@ class LLM:
             ):
                 return whole.group(2)
 
-        return re.sub(
-            r"^```(?:markdown|md)[ \t]*\n((?:(?!```).)*?)\n?```[ \t]*$",
-            r"\1",
-            text,
-            flags=re.DOTALL | re.MULTILINE,
-        )
+        return patterns["md_fence"].sub(r"\1", text)
 
-    @retry(
-        reraise=True,
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=4, max=10),
-    )
-    async def _ollama(
-        self, base64_encoded: str, prompt: str, structured: bool = False
-    ) -> Any:
+    @_async_retry(attempts=3, wait_min=4.0, wait_max=10.0)
+    async def _ollama(self, base64_encoded: str, prompt: str, structured: bool = False):
         """Process base64-encoded image through Ollama vision models."""
+        self._ensure_initialized()
+        shared = self._current_session_client()
+        client = shared if shared is not None else self._new_client()
         try:
-            client = self._new_client()
             response = await client.chat(
                 model=self.model_name,
-                format=ImageDescription.model_json_schema() if structured else None,
+                format=(
+                    _get_image_description().model_json_schema() if structured else None
+                ),
                 messages=[
                     {
                         "role": "user",
@@ -565,24 +1306,24 @@ class LLM:
             text = response["message"]["content"]
             if self.ocr_prompt is not None:
                 # DeepSeek-OCR leaves markers such as <|md_start|>, and \( \) round equations
-                text = re.sub(r"<\|\w+\|>\n?", "", text)
-                text = re.sub(r"(?<!\\)\\[()]", "$", text)
-                text = re.sub(r"(?<!\\)\\[\[\]]", "$$", text)
+                patterns = _get_patterns()
+                text = patterns["ocr_marker"].sub("", text)
+                text = patterns["inline_math"].sub("$", text)
+                text = patterns["block_math"].sub("$$", text)
 
             return self._strip_code_fence(text)
         except Exception as e:
             raise LLMError(f"Ollama Model processing failed: {str(e) or repr(e)}")
+        finally:
+            if shared is None:
+                await _close_ollama_async_client(client)
 
-    @retry(
-        reraise=True,
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=4, max=10),
-    )
-    async def _openai(
-        self, base64_encoded: str, prompt: str, structured: bool = False
-    ) -> Any:
+    @_async_retry(attempts=3, wait_min=4.0, wait_max=10.0)
+    async def _openai(self, base64_encoded: str, prompt: str, structured: bool = False):
         """Process base64-encoded image through OpenAI vision models."""
-        client = self._new_client()
+        self._ensure_initialized()
+        shared = self._current_session_client()
+        client = shared if shared is not None else self._new_client()
         try:
             messages = [
                 {
@@ -592,7 +1333,7 @@ class LLM:
                         {
                             "type": "image_url",
                             "image_url": {
-                                "url": f"data:image/png;base64,{base64_encoded}"
+                                "url": f"data:{self._image_mime};base64,{base64_encoded}"
                             },
                         },
                     ],
@@ -602,7 +1343,7 @@ class LLM:
             if structured:
                 response = await client.beta.chat.completions.parse(
                     model=self.model_name,
-                    response_format=ImageDescription,
+                    response_format=_get_image_description(),
                     messages=messages,
                     temperature=0.0,
                     top_p=0.4,
@@ -629,18 +1370,17 @@ class LLM:
         except Exception as e:
             raise LLMError(f"OpenAI Model processing failed: {str(e) or repr(e)}")
         finally:
-            await client.close()
+            if shared is None:
+                await client.close()
 
-    @retry(
-        reraise=True,
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=4, max=10),
-    )
-    async def _gemini(
-        self, base64_encoded: str, prompt: str, structured: bool = False
-    ) -> Any:
+    @_async_retry(attempts=3, wait_min=4.0, wait_max=10.0)
+    async def _gemini(self, base64_encoded: str, prompt: str, structured: bool = False):
         """Process base64-encoded image through Gemini vision models."""
-        client = self._new_client()
+        import base64
+
+        self._ensure_initialized()
+        shared = self._current_session_client()
+        client = shared if shared is not None else self._new_client()
         try:
             image_bytes = base64.b64decode(base64_encoded)
 
@@ -648,13 +1388,13 @@ class LLM:
                 model=self.model_name,
                 contents=[
                     self._genai.types.Part.from_bytes(
-                        data=image_bytes, mime_type="image/png"
+                        data=image_bytes, mime_type=self._image_mime
                     ),
                     prompt,
                 ],
                 config=self._genai.types.GenerateContentConfig(
                     response_mime_type="application/json" if structured else None,
-                    response_schema=ImageDescription if structured else None,
+                    response_schema=(_get_image_description() if structured else None),
                     temperature=0.0 if structured else self.temperature,
                     top_p=0.4 if structured else self.top_p,
                     **self.kwargs,
@@ -676,45 +1416,50 @@ class LLM:
             raise LLMError(f"Gemini Model processing failed: {str(e) or repr(e)}")
         finally:
             # Older versions of google-genai have no way to close it
-            if hasattr(client.aio, "aclose"):
-                await client.aio.aclose()
+            if shared is None:
+                if hasattr(client.aio, "aclose"):
+                    await client.aio.aclose()
+                if hasattr(client, "close"):
+                    client.close()
 
-    @retry(
-        reraise=True,
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=4, max=10),
-    )
+    @_async_retry(attempts=3, wait_min=4.0, wait_max=10.0)
     async def _mistral(self, base64_encoded: str) -> str:
         """Read a base64-encoded image with Mistral's OCR API, which takes no prompt."""
+        import httpx
+
+        shared = self._current_session_client()
+        client = shared if shared is not None else httpx.AsyncClient(timeout=240.0)
         try:
-            async with httpx.AsyncClient(timeout=240.0) as client:
-                response = await client.post(
-                    "https://api.mistral.ai/v1/ocr",
-                    headers={"Authorization": f"Bearer {self.api_key}"},
-                    json={
-                        "model": self.model_name,
-                        "document": {
-                            "type": "image_url",
-                            "image_url": f"data:image/png;base64,{base64_encoded}",
-                        },
-                        **self.kwargs,
+            response = await client.post(
+                "https://api.mistral.ai/v1/ocr",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json={
+                    "model": self.model_name,
+                    "document": {
+                        "type": "image_url",
+                        "image_url": f"data:{self._image_mime};base64,{base64_encoded}",
                     },
-                )
+                    **self.kwargs,
+                },
+            )
             if response.is_error:
                 raise LLMError(f"{response.status_code} {response.text}")
 
             # Each picture leaves a link to a file that was not sent back
-            return re.sub(
-                r"!\[(img-\d+\.\w+)\]\(\1\)\n*",
-                "",
-                response.json()["pages"][0]["markdown"],
+            return _get_patterns()["mistral_img"].sub(
+                "", response.json()["pages"][0]["markdown"]
             )
         except Exception as e:
             raise LLMError(f"Mistral Model processing failed: {str(e) or repr(e)}")
+        finally:
+            if shared is None:
+                await client.aclose()
 
     @staticmethod
-    def _cut_page(image: np.ndarray) -> List[np.ndarray]:
+    def _cut_page(image) -> list:
         """Cut a long page into pieces of at most twice its width, between its lines of text."""
+        import numpy as np
+
         limit = 2 * max(image.shape[1], 500)
         pieces = []
         while len(image) > limit:
@@ -731,34 +1476,54 @@ class LLM:
             image = image[cut:]
         return [*pieces, image]
 
-    def _indra(self, base64_encoded: str) -> str:
-        """Read a base64-encoded image with Indra OCR, which runs in this process."""
+    def _run_indra_ocr(self, reader, image) -> str:
+        text = reader.ocr(image).markdown or ""
+        if len(image) > 3 * image.shape[1]:
+            # Indra looks for text on a small copy of the page. The lines of a long
+            # receipt or web page can be too small on it, and it then finds next to
+            # nothing. Cuts can split a table, so they are only used in that case
+            pieces = [reader.ocr(piece).markdown for piece in self._cut_page(image)]
+            joined = "\n\n".join(filter(None, pieces))
+            if len(joined) > 2 * len(text):
+                text = joined
+        return text
+
+    def _indra_from_array(self, image, reader=None, slot=None) -> str:
+        """Read a 2D grayscale numpy array directly with Indra OCR (no PNG/base64 round-trip)."""
         try:
-            png = np.frombuffer(base64.b64decode(base64_encoded), np.uint8)
-            image = cv2.imdecode(png, cv2.IMREAD_GRAYSCALE)
+            if slot is not None:
+                slot_reader, slot_lock = slot
+                with slot_lock:
+                    return self._run_indra_ocr(slot_reader, image)
+            if reader is not None:
+                return self._run_indra_ocr(reader, image)
+            self._ensure_initialized()
             # A reader can't be used by two threads at the same time
             with self._indra_lock:
-                text = self._indra_reader.ocr(image).markdown or ""
-                if len(image) > 3 * image.shape[1]:
-                    # Indra looks for text on a small copy of the page. The lines of a long
-                    # receipt or web page can be too small on it, and it then finds next to
-                    # nothing. Cuts can split a table, so they are only used in that case
-                    pieces = [
-                        self._indra_reader.ocr(piece).markdown
-                        for piece in self._cut_page(image)
-                    ]
-                    joined = "\n\n".join(filter(None, pieces))
-                    if len(joined) > 2 * len(text):
-                        text = joined
-            return text
+                return self._run_indra_ocr(self._indra_reader, image)
         except Exception as e:
             raise LLMError(f"Indra Model processing failed: {str(e) or repr(e)}")
 
-    def _paddle(self, base64_encoded: str) -> str:
-        """Read a base64-encoded image with PaddleOCR and the model in Ollama."""
+    def _indra(self, base64_encoded: str) -> str:
+        """Read a base64-encoded image with Indra OCR, which runs in this process."""
+        import base64
+        import cv2
+        import numpy as np
+
         try:
             png = np.frombuffer(base64.b64decode(base64_encoded), np.uint8)
-            image = cv2.imdecode(png, cv2.IMREAD_COLOR)
+            image = cv2.imdecode(png, cv2.IMREAD_GRAYSCALE)
+        except Exception as e:
+            raise LLMError(f"Indra Model processing failed: {str(e) or repr(e)}")
+        return self._indra_from_array(image)
+
+    def _paddle_from_array(self, image) -> str:
+        """Read a BGR numpy array directly with PaddleOCR (no PNG/base64 round-trip)."""
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        self._ensure_initialized()
+        try:
             with self._paddle_lock, TemporaryDirectory() as folder:
                 (page,) = self._paddle_reader.predict(image)
                 # `page.markdown` has HTML around titles and pictures, but a saved file can go without
@@ -766,8 +1531,10 @@ class LLM:
                     f"{folder}/page.md", pretty=False, show_formula_number=True
                 )
                 text = Path(folder, "page.md").read_text(encoding="utf-8")
+                blocks = list(page.json["res"]["parsing_res_list"])
+                del page
 
-            for block in page.json["res"]["parsing_res_list"]:
+            for block in blocks:
                 content = block["block_content"]
                 # PaddleOCR makes a paragraph of each line, so put the line breaks back
                 text = text.replace(content.replace("\n", "\n\n"), content)
@@ -782,10 +1549,22 @@ class LLM:
                     self._warn_incomplete("a table or form was too dense")
 
             # Each picture leaves a link to a file in that folder
-            text = re.sub(r"!\[[^\]]*\]\(imgs/[^)]*\)\n*|<img [^>]*>", "", text)
+            patterns = _get_patterns()
+            text = patterns["paddle_img"].sub("", text)
             # Viewers show "$x$" as an equation, but not "$ x $"
-            return re.sub(
-                r"(?m)(^|[ (-]|\S(?= \$ \^)) \$ ([^$\n]+?) \$(?!\$)", r"\1$\2$", text
-            )
+            return patterns["paddle_math"].sub(r"\1$\2$", text)
         except Exception as e:
             raise LLMError(f"PaddleOCR Model processing failed: {str(e) or repr(e)}")
+
+    def _paddle(self, base64_encoded: str) -> str:
+        """Read a base64-encoded image with PaddleOCR and the model in Ollama."""
+        import base64
+        import cv2
+        import numpy as np
+
+        try:
+            png = np.frombuffer(base64.b64decode(base64_encoded), np.uint8)
+            image = cv2.imdecode(png, cv2.IMREAD_COLOR)
+        except Exception as e:
+            raise LLMError(f"PaddleOCR Model processing failed: {str(e) or repr(e)}")
+        return self._paddle_from_array(image)

@@ -7,7 +7,7 @@ Pass the following configuration settings to `ollama_config` parameter while ini
 | **Custom Configuration** | **Description** |
 |:---------:|:-----------:|
 | OLLAMA_REQUEST_TIMEOUT | Timeout for requests to the Ollama server (by default, it's set to 240.0) |
-| OLLAMA_KEEP_ALIVE | How long the model stays in memory, such as "10m" (by default, it's set to -1, which keeps it there) |
+| OLLAMA_KEEP_ALIVE | How long the model stays in memory, such as "10m" (defaults to -1 when memory is plentiful, or "5m" for large local models when RAM is tight) |
 | OLLAMA_HOST | Host URL for the Ollama server (by default, the `OLLAMA_HOST` environment variable, then http://localhost:11434 ) |
 
 `paddleocr-vl` uses only `OLLAMA_HOST`.
@@ -50,4 +50,9 @@ Pass the key as `api_key`, or set the `MISTRAL_API_KEY` environment variable. Ad
 
 ### Indra OCR:
 
-Additional kwargs are passed to `indra_ocr.load`, for example `threads=8`, or `furniture=False` to leave out headers, footers and page numbers. Pages are drawn at 200 dpi unless you pass your own `page_config`, and are read one at a time even with `enable_concurrency`.
+Additional kwargs are passed to `indra_ocr.load`, for example `threads=8`, or `furniture=False` to leave out headers, footers and page numbers. Pages are drawn at 200 dpi unless you pass your own `page_config`, and run in parallel across worker readers when `enable_concurrency=True`.
+
+### Performance & Resource Cleanup:
+
+- Use `with VisionParser(...) as parser:` or call `parser.close()` to release loaded local OCR models and close open HTTP clients. Call `parser.unload()` to also evict an Ollama model from memory (`keep_alive=0`).
+- Pass `PDFPageConfig(image_format="jpeg")` for faster page encoding and smaller payloads with API and Ollama models (default is lossless `"png"`).

@@ -1,25 +1,33 @@
-import pypdfium2 as pdfium
-import pypdfium2.raw as pdfium_c
-import numpy as np
-import cv2
-import base64
-from ctypes import c_int
-from typing import Iterable, List, Tuple, Literal, ClassVar, Optional
-from dataclasses import dataclass
-from threading import Lock
-import logging
+from __future__ import annotations
 
-_logger = logging.getLogger(__name__)
+import os
+import sys
+
+# Downscale very high-DPI pages before fallback contour detection
+_DETECT_MAX_SIDE = 1200
+_DEFAULT_NUM_WORKERS: int | None = None
+_DARWIN_MEM_BYTES: int | None = None
+_LOGGER = None
+
+
+def _get_logger():
+    global _LOGGER
+    if _LOGGER is None:
+        import logging
+
+        _LOGGER = logging.getLogger(__name__)
+    return _LOGGER
 
 
 class ImageExtractionError(Exception):
     pass
 
 
-def get_picture_boxes(
-    page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap
-) -> List[Tuple[int, int, int, int]]:
+def get_picture_boxes(page, bitmap) -> list[tuple[int, int, int, int]]:
     """Find the pictures and figures stored in a page, as x, y, width and height on its bitmap."""
+    from ctypes import c_int
+    import pypdfium2.raw as pdfium_c
+
     boxes = set()
     # Embedded figures, such as the plots in LaTeX papers, are stored as forms
     kinds = [pdfium_c.FPDF_PAGEOBJ_IMAGE, pdfium_c.FPDF_PAGEOBJ_FORM]
@@ -58,9 +66,7 @@ def get_picture_boxes(
     return _join_tiles(boxes)
 
 
-def _join_tiles(
-    boxes: Iterable[Tuple[int, int, int, int]],
-) -> List[Tuple[int, int, int, int]]:
+def _join_tiles(boxes) -> list[tuple[int, int, int, int]]:
     """Join the strips or tiles that one scan or photo can be stored as."""
     boxes = [list(box) for box in boxes]
     # First down each column, then across
@@ -80,17 +86,36 @@ def _join_tiles(
     return [tuple(box) for box in boxes]
 
 
-@dataclass
 class ImageData:
-    image_url: str
-    base64_encoded: Optional[str] = None
+    __slots__ = ("image_url", "base64_encoded")
 
-    _lock: ClassVar[Lock] = Lock()
+    def __init__(self, image_url: str, base64_encoded: str | None = None):
+        self.image_url = image_url
+        self.base64_encoded = base64_encoded
+
+    def __repr__(self) -> str:
+        return (
+            f"ImageData(image_url={self.image_url!r}, "
+            f"base64_encoded={self.base64_encoded!r})"
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ImageData):
+            return NotImplemented
+        return (
+            self.image_url == other.image_url
+            and self.base64_encoded == other.base64_encoded
+        )
 
     @staticmethod
-    def _prepare_image_for_detection(image: np.ndarray) -> np.ndarray:
+    def _prepare_image_for_detection(image):
+        import cv2
+        import numpy as np
+
         try:
-            grayscale = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            grayscale = (
+                image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            )
             smooth = cv2.GaussianBlur(grayscale, (5, 5), 0)
             binary = cv2.adaptiveThreshold(
                 smooth,
@@ -106,158 +131,382 @@ class ImageData:
 
     @staticmethod
     def _check_region_validity(
-        region: np.ndarray, contour: np.ndarray, region_dims: Tuple[int, int]
+        region, contour, region_dims: tuple[int, int], grayscale_region=None
     ) -> bool:
+        import cv2
+        import numpy as np
+
         try:
             width, height = region_dims
             region_area = cv2.contourArea(contour) / (width * height)
-            region_variance = cv2.Laplacian(
-                cv2.cvtColor(region, cv2.COLOR_BGR2GRAY), cv2.CV_64F
-            ).var()
+            if region_area <= 0.4:
+                return False
 
-            return (
-                np.std(region) > 25
-                and 20 < np.mean(region) < 235
-                and region_area > 0.4
-                and region_variance < 500
+            if float(np.std(region)) <= 25:
+                return False
+
+            mean_val = float(np.mean(region))
+            if not (20 < mean_val < 235):
+                return False
+
+            gray = (
+                grayscale_region
+                if grayscale_region is not None
+                else cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
             )
+            region_variance = cv2.Laplacian(gray, cv2.CV_64F).var()
+            return region_variance < 500
         except Exception as e:
             raise ImageExtractionError(f"Region validity check failed: {str(e)}")
 
     @classmethod
     def _detect_boxes(
-        cls, page_image: np.ndarray, min_dimensions: Tuple[int, int]
-    ) -> List[Tuple[int, int, int, int]]:
+        cls, page_image, min_dimensions: tuple[int, int]
+    ) -> list[tuple[int, int, int, int]]:
         """Look for pictures on the drawn page, for scans and pages without stored pictures."""
+        import cv2
+
+        img_height, img_width = page_image.shape[:2]
+        max_side = max(img_height, img_width)
+        step = max(1, (max_side + _DETECT_MAX_SIDE - 1) // _DETECT_MAX_SIDE)
+        work_image = page_image[::step, ::step] if step > 1 else page_image
+        work_gray = cv2.cvtColor(work_image, cv2.COLOR_BGR2GRAY)
+
         contours, _ = cv2.findContours(
-            cls._prepare_image_for_detection(page_image),
+            cls._prepare_image_for_detection(work_gray),
             cv2.RETR_EXTERNAL,
             cv2.CHAIN_APPROX_SIMPLE,
         )
+
+        min_w = max(1, min_dimensions[0] // step)
+        min_h = max(1, min_dimensions[1] // step)
         boxes = []
         for contour in contours:
             x, y, w, h = cv2.boundingRect(contour)
-            if w < min_dimensions[0] or h < min_dimensions[1]:
+            if w < min_w or h < min_h:
                 continue
-            region = page_image[y : y + h, x : x + w]
-            if cls._check_region_validity(region, contour, (w, h)):
-                boxes.append((x, y, w, h))
+            region = work_image[y : y + h, x : x + w]
+            gray_region = work_gray[y : y + h, x : x + w]
+            if cls._check_region_validity(region, contour, (w, h), gray_region):
+                if step > 1:
+                    x1 = min(x * step, img_width)
+                    y1 = min(y * step, img_height)
+                    x2 = min((x + w) * step, img_width)
+                    y2 = min((y + h) * step, img_height)
+                    boxes.append((x1, y1, x2 - x1, y2 - y1))
+                else:
+                    boxes.append((x, y, w, h))
         return boxes
+
+    @classmethod
+    def crop_images(
+        cls,
+        page_array,
+        page_number: int,
+        min_dimensions: tuple[int, int] = (100, 100),
+        boxes: list[tuple[int, int, int, int]] | None = None,
+    ) -> list:
+        """Crop picture regions out of a page array so the full page bitmap can be freed early."""
+        import cv2
+
+        try:
+            min_width, min_height = min_dimensions
+            # pypdfium2 uses BGR by default, but we need to handle different formats
+            if page_array.shape[2] == 4:  # BGRA format
+                page_image = cv2.cvtColor(page_array, cv2.COLOR_BGRA2BGR)
+            elif page_array.shape[2] == 3:  # BGR format (default for pypdfium2)
+                page_image = page_array
+            else:
+                raise ImageExtractionError(
+                    f"Unsupported image format with {page_array.shape[2]} channels"
+                )
+            img_height, img_width = page_image.shape[:2]
+
+            def is_picture(box: tuple[int, int, int, int]) -> bool:
+                # A box as large as the page is a scan, not a picture in it
+                return (
+                    box[2] >= min_width
+                    and box[3] >= min_height
+                    and (box[2] <= img_width * 0.95 or box[3] <= img_height * 0.95)
+                )
+
+            boxes = [box for box in boxes or [] if is_picture(box)]
+            if not boxes:
+                boxes = [
+                    box
+                    for box in cls._detect_boxes(page_image, min_dimensions)
+                    if is_picture(box)
+                ]
+
+            def reading_order(box: tuple[int, int, int, int]) -> tuple[int, int]:
+                # Pictures in one row can start a few pixels apart
+                return round(box[1] / img_height * 50), box[0]
+
+            # A crafted PDF can draw one picture thousands of times
+            area_left = 4 * img_width * img_height
+            crops = []
+
+            for x, y, w, h in sorted(boxes, key=reading_order):
+                area_left -= w * h
+                if area_left < 0:
+                    _get_logger().warning(
+                        "Too many overlapping pictures on page %d, left some out",
+                        page_number + 1,
+                    )
+                    break
+                # Copy only the small crop so the full-page array is not retained as a base
+                crops.append(page_image[y : y + h, x : x + w].copy())
+
+            return crops
+        except ImageExtractionError:
+            raise
+        except Exception as e:
+            raise ImageExtractionError(f"Image processing failed: {str(e)}")
+
+    @classmethod
+    def encode_crops(
+        cls,
+        crops: list,
+        image_mode: str | None,
+        page_number: int,
+    ) -> list[ImageData]:
+        """Save or base64-encode cropped picture arrays."""
+        import base64
+        import cv2
+
+        try:
+            idx = 1
+            extracted_images = []
+            png_params = [cv2.IMWRITE_PNG_COMPRESSION, 1]
+            for region in crops:
+                image_url = f"image_{page_number+1}_{idx}.png"
+                if image_mode == "url":
+                    if not cv2.imwrite(image_url, region, png_params):
+                        _get_logger().warning(
+                            "Could not save the picture %s", image_url
+                        )
+                        continue
+                    idx += 1
+                    extracted_images.append(
+                        ImageData(image_url=image_url, base64_encoded=None)
+                    )
+                else:  # base64 mode
+                    ok, encoded = cv2.imencode(".png", region, png_params)
+                    if not ok or len(encoded) == 0:
+                        continue
+                    base64_encoded = f"data:image/png;base64,{base64.b64encode(encoded.tobytes()).decode('ascii', errors='ignore')}"
+                    idx += 1
+                    extracted_images.append(
+                        ImageData(image_url=image_url, base64_encoded=base64_encoded)
+                    )
+            return extracted_images
+        except Exception as e:
+            raise ImageExtractionError(f"Image processing failed: {str(e)}")
 
     @classmethod
     def extract_images(
         cls,
-        page_array: np.ndarray,
-        image_mode: Literal["url", "base64", None],
+        page_array,
+        image_mode: str | None,
         page_number: int,
-        min_dimensions: Tuple[int, int] = (100, 100),
-        boxes: Optional[List[Tuple[int, int, int, int]]] = None,
-    ) -> List["ImageData"]:
+        min_dimensions: tuple[int, int] = (100, 100),
+        boxes: list[tuple[int, int, int, int]] | None = None,
+    ) -> list[ImageData]:
         """Cut out the pictures at the given boxes, or look for pictures if there are none."""
-        with cls._lock:
-            try:
-                min_width, min_height = min_dimensions
-                # pypdfium2 uses BGR by default, but we need to handle different formats
-                if page_array.shape[2] == 4:  # BGRA format
-                    page_image = cv2.cvtColor(page_array, cv2.COLOR_BGRA2BGR)
-                elif page_array.shape[2] == 3:  # BGR format (default for pypdfium2)
-                    page_image = page_array
-                else:
-                    raise ImageExtractionError(
-                        f"Unsupported image format with {page_array.shape[2]} channels"
-                    )
-                img_height, img_width = page_image.shape[:2]
+        crops = cls.crop_images(page_array, page_number, min_dimensions, boxes=boxes)
+        return cls.encode_crops(crops, image_mode, page_number)
 
-                def is_picture(box: Tuple[int, int, int, int]) -> bool:
-                    # A box as large as the page is a scan, not a picture in it
-                    return (
-                        box[2] >= min_width
-                        and box[3] >= min_height
-                        and (box[2] <= img_width * 0.95 or box[3] <= img_height * 0.95)
-                    )
 
-                boxes = [box for box in boxes or [] if is_picture(box)]
-                if not boxes:
-                    boxes = [
-                        box
-                        for box in cls._detect_boxes(page_image, min_dimensions)
-                        if is_picture(box)
-                    ]
+def _read_cgroup_reclaimable_bytes(stat_path: str, keys: tuple[str, ...]) -> int:
+    """Read reclaimable file cache bytes from a Linux cgroup memory.stat file."""
+    try:
+        values = {}
+        with open(stat_path, encoding="utf-8") as sf:
+            for line in sf:
+                parts = line.split()
+                if len(parts) == 2 and parts[0] in keys:
+                    values[parts[0]] = int(parts[1])
+        for key in keys:
+            if key in values:
+                return values[key]
+    except (OSError, ValueError):
+        pass
+    return 0
 
-                idx = 1
-                extracted_images = []
 
-                def reading_order(box: Tuple[int, int, int, int]) -> Tuple[int, int]:
-                    # Pictures in one row can start a few pixels apart
-                    return round(box[1] / img_height * 50), box[0]
+def get_available_memory_bytes() -> int | None:
+    """Return usable RAM in bytes, respecting Linux cgroup container limits when present."""
+    global _DARWIN_MEM_BYTES
 
-                # A crafted PDF can draw one picture thousands of times
-                area_left = 4 * img_width * img_height
+    if sys.platform == "darwin":
+        if _DARWIN_MEM_BYTES is not None:
+            return _DARWIN_MEM_BYTES
+        try:
+            import ctypes
 
-                for x, y, w, h in sorted(boxes, key=reading_order):
-                    area_left -= w * h
-                    if area_left < 0:
-                        _logger.warning(
-                            "Too many overlapping pictures on page %d, left some out",
-                            page_number + 1,
-                        )
+            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            mem = ctypes.c_uint64(0)
+            size = ctypes.c_size_t(ctypes.sizeof(mem))
+            if (
+                libc.sysctlbyname(
+                    b"hw.memsize", ctypes.byref(mem), ctypes.byref(size), None, 0
+                )
+                == 0
+                and mem.value > 0
+            ):
+                _DARWIN_MEM_BYTES = int(mem.value)
+                return _DARWIN_MEM_BYTES
+        except Exception:
+            pass
+        return None
+
+    if sys.platform.startswith("linux"):
+        host_avail = None
+        try:
+            with open("/proc/meminfo", encoding="utf-8") as f:
+                mem_total = None
+                for line in f:
+                    if line.startswith("MemAvailable:"):
+                        host_avail = int(line.split()[1]) * 1024
                         break
-                    region = page_image[y : y + h, x : x + w].copy()
+                    if line.startswith("MemTotal:"):
+                        mem_total = int(line.split()[1]) * 1024
+                if host_avail is None:
+                    host_avail = mem_total
+        except OSError:
+            pass
 
-                    # Encode image based on mode
-                    if image_mode == "url":
-                        image_url = f"image_{page_number+1}_{idx}.png"
+        cgroup_avail = None
+        for limit_path, usage_path, stat_path, cache_keys in (
+            (
+                "/sys/fs/cgroup/memory.max",
+                "/sys/fs/cgroup/memory.current",
+                "/sys/fs/cgroup/memory.stat",
+                ("inactive_file",),
+            ),
+            (
+                "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+                "/sys/fs/cgroup/memory/memory.usage_in_bytes",
+                "/sys/fs/cgroup/memory/memory.stat",
+                ("total_inactive_file", "cache"),
+            ),
+        ):
+            try:
+                with open(limit_path, encoding="utf-8") as f:
+                    raw = f.read().strip()
+                if not raw or raw == "max":
+                    continue
+                limit = int(raw)
+                # cgroup v1 uses a huge sentinel (~2^63) for unlimited
+                if limit <= 0 or limit >= (1 << 60):
+                    continue
+                usage = 0
+                try:
+                    with open(usage_path, encoding="utf-8") as uf:
+                        usage = int(uf.read().strip())
+                except (OSError, ValueError):
+                    pass
+                reclaimable = _read_cgroup_reclaimable_bytes(stat_path, cache_keys)
+                working_set = max(0, usage - reclaimable)
+                cgroup_avail = max(0, limit - working_set)
+                break
+            except (OSError, ValueError):
+                continue
 
-                        if not cv2.imwrite(image_url, region):
-                            _logger.warning("Could not save the picture %s", image_url)
-                            continue
+        if host_avail is not None and cgroup_avail is not None:
+            return min(host_avail, cgroup_avail)
+        return cgroup_avail if cgroup_avail is not None else host_avail
 
-                        idx += 1
+    if hasattr(os, "sysconf"):
+        try:
+            pages = os.sysconf("SC_PHYS_PAGES")
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            if pages > 0 and page_size > 0:
+                return int(pages * page_size)
+        except (OSError, ValueError):
+            pass
 
-                        extracted_images.append(
-                            ImageData(
-                                image_url=image_url,
-                                base64_encoded=None,
-                            )
-                        )
-                    else:  # base64 mode
-                        image_url = f"image_{page_number+1}_{idx}.png"
+    if sys.platform == "win32":
+        try:
+            import ctypes
 
-                        img_bytes = cv2.imencode(".png", region)[1].tobytes()
-                        if not img_bytes:
-                            continue
-                        base64_encoded = f"data:image/png;base64,{base64.b64encode(img_bytes).decode('utf-8', errors='ignore')}"
-                        idx += 1
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
 
-                        extracted_images.append(
-                            ImageData(
-                                image_url=image_url,
-                                base64_encoded=base64_encoded,
-                            )
-                        )
+            stat = _MemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(stat)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                return int(stat.ullAvailPhys)
+        except Exception:
+            pass
 
-                return extracted_images
-            except Exception as e:
-                raise ImageExtractionError(f"Image processing failed: {str(e)}")
+    return None
+
+
+def release_process_memory() -> None:
+    """Encourage Python and glibc to return freed buffers to the OS after close/unload."""
+    import gc
+
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            import ctypes
+
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
 
 
 def get_default_num_workers() -> int:
-    import platform
-    import subprocess
-    import os
+    global _DEFAULT_NUM_WORKERS
+    if _DEFAULT_NUM_WORKERS is not None:
+        return _DEFAULT_NUM_WORKERS
 
-    try:
-        nvidia_smi = subprocess.run(
-            ["nvidia-smi", "--query-gpu=gpu_name", "--format=csv,noheader"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        if nvidia_smi.returncode == 0:
-            return min(len(nvidia_smi.stdout.strip().split("\n")) * 2, 8)
-    except Exception:
-        pass
+    workers = None
+    if sys.platform == "darwin" and hasattr(os, "uname"):
+        if os.uname().machine in ("arm64", "arm"):
+            workers = min(8, max(4, (os.cpu_count() or 4) // 2))
 
-    if platform.system() == "Darwin" and platform.processor() == "arm":
-        return 4
-    return max(2, (os.cpu_count() or 1) // 2)
+    if workers is None:
+        import shutil
+        import subprocess
+
+        nvidia_smi_path = shutil.which("nvidia-smi")
+        if nvidia_smi_path:
+            try:
+                nvidia_smi = subprocess.run(
+                    [nvidia_smi_path, "--query-gpu=gpu_name", "--format=csv,noheader"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=5,
+                )
+                if nvidia_smi.returncode == 0:
+                    gpus = [
+                        g for g in nvidia_smi.stdout.strip().splitlines() if g.strip()
+                    ]
+                    if gpus:
+                        workers = min(len(gpus) * 2, 8)
+            except Exception:
+                pass
+
+    if workers is None:
+        workers = max(2, (os.cpu_count() or 1) // 2)
+
+    avail = get_available_memory_bytes()
+    if avail is not None:
+        ram_cap = max(1, avail // (512 * 1024 * 1024))
+        workers = min(workers, ram_cap)
+
+    _DEFAULT_NUM_WORKERS = max(1, workers)
+    return _DEFAULT_NUM_WORKERS
