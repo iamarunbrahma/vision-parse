@@ -538,6 +538,18 @@ def test_indra_direct_sync_path_and_context_manager(
     assert parser.llm._initialized is False
 
 
+def test_with_block_unloads_ollama_model():
+    """Leaving the with block removes the model from Ollama's memory."""
+    with patch("ollama.Client") as mock_ollama:
+        with VisionParser(model_name="qwen3.5:2b-q4_K_M") as parser:
+            parser.llm._ensure_initialized()
+
+        mock_ollama.return_value.chat.assert_called_once_with(
+            model="qwen3.5:2b-q4_K_M", messages=[], keep_alive=0
+        )
+    assert parser.llm.client is None
+
+
 @pytest.mark.parametrize("enable_concurrency", [False, True])
 def test_indra_failed_page_keeps_previous_pages(
     four_pages, monkeypatch, enable_concurrency

@@ -71,6 +71,6 @@ Extra keyword arguments pass through to `PaddleOCRVL`, such as `markdown_ignore_
 
 ## Performance and resource cleanup
 
-- Wrap `VisionParser` in a `with` block or call `parser.close()` to release local OCR models and close open HTTP clients.
-- Call `parser.unload()` to also evict a local Ollama model from RAM/VRAM (`keep_alive=0`).
+- Call `parser.close()` to release local OCR models and close open HTTP clients.
+- Wrap `VisionParser` in a `with` block or call `parser.unload()` to also evict a local Ollama model from RAM/VRAM (`keep_alive=0`).
 - Pass `PDFPageConfig(image_format="jpeg")` for faster page encoding and smaller uploads with API and Ollama models (default is lossless `"png"`).

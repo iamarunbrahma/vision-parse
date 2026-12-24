@@ -52,7 +52,7 @@ for i, text in enumerate(pages, start=1):
     print(f"--- Page {i} ---\n{text}")
 ```
 
-Using `with VisionParser() as parser:` closes open HTTP pools and frees loaded local OCR models when the block exits.
+Using `with VisionParser() as parser:` closes open HTTP pools, frees loaded local OCR models, and evicts Ollama models from RAM/VRAM when the block exits.
 
 ## Switch to another provider
 

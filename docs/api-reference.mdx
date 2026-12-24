@@ -74,11 +74,11 @@ Converts every page in `pdf_path` (`str` or `os.PathLike`) and returns one markd
 
 #### `close(unload_model: bool = False) -> None`
 
-Releases loaded local OCR readers, shuts down `indra_ocr`'s internal thread pool, closes open sync HTTP clients, and triggers memory cleanup. Entering `with VisionParser(...) as parser:` calls `close()` on exit.
+Releases loaded local OCR readers, shuts down `indra_ocr`'s internal thread pool, closes open sync HTTP clients, and triggers memory cleanup.
 
 #### `unload() -> None`
 
-Shorthand for `close(unload_model=True)`. Also sends `keep_alive=0` to Ollama so loaded Ollama or `paddleocr-vl` models are evicted from RAM/VRAM immediately.
+Shorthand for `close(unload_model=True)`. Also sends `keep_alive=0` to Ollama so loaded Ollama or `paddleocr-vl` models are evicted from RAM/VRAM immediately. Entering `with VisionParser(...) as parser:` calls `unload()` on exit.
 
 ## `PDFPageConfig`
 
