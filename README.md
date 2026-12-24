@@ -298,7 +298,7 @@ python benchmarks/scoring.py
 
 ## 🤝 Contributing
 
-Contributions to Vision Parse are welcome! Whether you're fixing bugs, adding new features, or creating example notebooks, your help is appreciated. Please check out [contributing guidelines](CONTRIBUTING.md) for instructions on setting up the development environment, code style requirements, and the pull request process.
+Contributions to Vision Parse are welcome! Whether you're fixing bugs or adding new features, your help is appreciated. Please check out [contributing guidelines](CONTRIBUTING.md) for instructions on setting up the development environment, code style requirements, and the pull request process.
 
 ## 📄 License
 

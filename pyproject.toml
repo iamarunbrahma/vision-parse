@@ -53,8 +53,7 @@ Repository = "https://github.com/iamarunbrahma/vision-parse.git"
 
 [project.optional-dependencies]
 dev = [
-    "black>=24.4.1",
-    "black[jupyter]>=24.8.0",
+    "black>=24.8.0",
     "build>=1.2.2",
     "pytest>=8.3.4",
     "pytest-asyncio>=0.23.5",
@@ -86,10 +85,6 @@ include = [
     "/src/vision_parse",
     "/tests",
 ]
-
-[tool.hatch.build.targets.wheel.force-include]
-"src/vision_parse/markdown_prompt.j2" = "vision_parse/markdown_prompt.j2"
-"src/vision_parse/image_analysis.j2" = "vision_parse/image_analysis.j2"
 
 [tool.hatch.version]
 source = "vcs"

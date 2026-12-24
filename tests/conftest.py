@@ -1,7 +1,6 @@
 import pytest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
-import pypdfium2 as pdfium  # pypdfium2 library for PDF handling
 from vision_parse.parser import PDFPageConfig, VisionParser
 
 
@@ -39,16 +38,3 @@ def markdown_parser(page_config):
         top_p=0.7,
         page_config=page_config,
     )
-
-
-# Fixture handling PDF document lifecycle with proper cleanup
-@pytest.fixture
-def pdf_document(pdf_path):
-    doc = pdfium.PdfDocument(pdf_path)
-    try:
-        yield doc
-    finally:
-        try:
-            doc.close()
-        except Exception:
-            pass

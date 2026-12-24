@@ -6,15 +6,12 @@ import base64
 import io
 from pydantic import BaseModel
 import asyncio
-from .utils import get_device_config, get_picture_boxes
+from .utils import get_default_num_workers, get_picture_boxes
 from .llm import LLM
 from concurrent.futures import Future
 from threading import Event, Lock, Thread
 import numpy as np
-import logging
 import warnings
-
-logger = logging.getLogger(__name__)
 
 # PDFium crashes the whole process when two threads use it at the same time
 _PDFIUM_LOCK = Lock()
@@ -63,8 +60,9 @@ class VisionParser:
     ):
         """Initialize parser with PDFPageConfig and LLM configuration."""
         self.page_config = page_config or PDFPageConfig()
-        self.device, auto_num_workers = get_device_config()
-        self.num_workers = num_workers if num_workers is not None else auto_num_workers
+        self.num_workers = (
+            num_workers if num_workers is not None else get_default_num_workers()
+        )
         self.enable_concurrency = enable_concurrency
 
         if enable_concurrency and self.num_workers < 1:
@@ -94,9 +92,6 @@ class VisionParser:
             image_mode=image_mode,
             detailed_extraction=detailed_extraction,
             custom_prompt=custom_prompt,
-            enable_concurrency=enable_concurrency,
-            device=self.device,
-            num_workers=self.num_workers,
             **kwargs,
         )
         if page_config is None and self.llm.provider in ("indra", "paddle"):

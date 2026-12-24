@@ -34,9 +34,6 @@ def make_llm(**options):
         image_mode=None,
         custom_prompt=None,
         detailed_extraction=False,
-        enable_concurrency=False,
-        device=None,
-        num_workers=1,
     )
     return LLM(**{**defaults, **options})
 
@@ -44,39 +41,6 @@ def make_llm(**options):
 @pytest.fixture
 def sample_base64_image():
     return base64.b64encode(b"test_image").decode("utf-8")
-
-
-@pytest.fixture
-def mock_structured_response():
-    return {
-        "message": {
-            "content": json.dumps(
-                {
-                    "text_detected": "Yes",
-                    "tables_detected": "No",
-                    "images_detected": "No",
-                    "extracted_text": "Test content",
-                    "confidence_score_text": 0.9,
-                }
-            )
-        }
-    }
-
-
-@pytest.fixture
-def mock_markdown_response():
-    return {"message": {"content": "# Test Header\n\nThis is test content."}}
-
-
-@pytest.fixture
-def mock_pixmap():
-    mock = MagicMock()
-    mock.samples = b"\x00" * (200 * 200 * 3)  # Create correct size buffer
-    mock.height = 200
-    mock.width = 200
-    mock.n = 3
-    mock.tobytes.return_value = b"test_image_data"
-    return mock
 
 
 def test_unsupported_model():
@@ -93,9 +57,6 @@ def test_unsupported_model():
             image_mode=None,
             custom_prompt=None,
             detailed_extraction=False,
-            enable_concurrency=False,
-            device=None,
-            num_workers=1,
         )
     assert "is not supported" in str(exc_info.value)
 
@@ -105,7 +66,6 @@ def test_unsupported_model():
 async def test_ollama_generate_markdown(
     mock_async_client,
     sample_base64_image,
-    mock_pixmap,
 ):
     """Test markdown generation using Ollama."""
     # Mock the Ollama async client
@@ -143,11 +103,8 @@ async def test_ollama_generate_markdown(
         image_mode=None,
         custom_prompt=None,
         detailed_extraction=True,
-        enable_concurrency=True,
-        device=None,
-        num_workers=1,
     )
-    result = await llm.generate_markdown(sample_base64_image, mock_pixmap, 0)
+    result = await llm.generate_markdown(sample_base64_image, None, 0)
 
     assert isinstance(result, str)
     assert "Test content" in result
@@ -156,9 +113,7 @@ async def test_ollama_generate_markdown(
 
 @pytest.mark.asyncio
 @patch("openai.AsyncOpenAI")
-async def test_openai_generate_markdown(
-    MockAsyncOpenAI, sample_base64_image, mock_pixmap
-):
+async def test_openai_generate_markdown(MockAsyncOpenAI, sample_base64_image):
     """Test markdown generation using OpenAI."""
     mock_client = AsyncMock()
     MockAsyncOpenAI.return_value = mock_client
@@ -201,11 +156,8 @@ async def test_openai_generate_markdown(
         image_mode=None,
         custom_prompt=None,
         detailed_extraction=True,
-        enable_concurrency=True,
-        device=None,
-        num_workers=1,
     )
-    result = await llm.generate_markdown(sample_base64_image, mock_pixmap, 0)
+    result = await llm.generate_markdown(sample_base64_image, None, 0)
 
     assert isinstance(result, str)
     assert "Test content" in result
@@ -216,7 +168,7 @@ async def test_openai_generate_markdown(
 @pytest.mark.asyncio
 @patch("openai.AsyncAzureOpenAI")
 async def test_azure_openai_generate_markdown(
-    MockAsyncAzureOpenAI, sample_base64_image, mock_pixmap
+    MockAsyncAzureOpenAI, sample_base64_image
 ):
     """Test markdown generation using Azure OpenAI."""
 
@@ -266,11 +218,8 @@ async def test_azure_openai_generate_markdown(
         image_mode=None,
         custom_prompt=None,
         detailed_extraction=True,
-        enable_concurrency=True,
-        device=None,
-        num_workers=1,
     )
-    result = await llm.generate_markdown(sample_base64_image, mock_pixmap, 0)
+    result = await llm.generate_markdown(sample_base64_image, None, 0)
 
     assert isinstance(result, str)
     assert "Test content" in result
@@ -280,9 +229,7 @@ async def test_azure_openai_generate_markdown(
 
 @pytest.mark.asyncio
 @patch("google.genai.Client")
-async def test_gemini_generate_markdown(
-    MockGenaiClient, sample_base64_image, mock_pixmap
-):
+async def test_gemini_generate_markdown(MockGenaiClient, sample_base64_image):
     """Test markdown generation using Gemini (google-genai SDK)."""
     # Prepare mocked responses
     mock_response1 = AsyncMock()
@@ -321,11 +268,8 @@ async def test_gemini_generate_markdown(
         image_mode=None,
         custom_prompt=None,
         detailed_extraction=True,
-        enable_concurrency=True,
-        device=None,
-        num_workers=1,
     )
-    result = await llm.generate_markdown(sample_base64_image, mock_pixmap, 0)
+    result = await llm.generate_markdown(sample_base64_image, None, 0)
 
     assert isinstance(result, str)
     assert "Test content" in result
@@ -337,7 +281,6 @@ async def test_gemini_generate_markdown(
 async def test_ollama_base64_image_mode(
     mock_async_client,
     sample_base64_image,
-    mock_pixmap,
 ):
     """Test markdown generation with base64 image mode."""
     # Mock the Ollama async client
@@ -368,12 +311,6 @@ async def test_ollama_base64_image_mode(
     ]
     mock_client.chat = mock_chat
 
-    # Mock the pixmap for image extraction
-    mock_pixmap.samples = b"\x00" * (200 * 200 * 3)  # Create correct size buffer
-    mock_pixmap.height = 200
-    mock_pixmap.width = 200
-    mock_pixmap.n = 3
-
     llm = LLM(
         model_name="qwen3.5:2b-q4_K_M",
         temperature=0.7,
@@ -385,11 +322,9 @@ async def test_ollama_base64_image_mode(
         image_mode="base64",
         custom_prompt=None,
         detailed_extraction=True,
-        enable_concurrency=True,
-        device=None,
-        num_workers=1,
     )
-    result = await llm.generate_markdown(sample_base64_image, mock_pixmap, 0)
+    page_image = np.zeros((200, 200, 3), np.uint8)
+    result = await llm.generate_markdown(sample_base64_image, page_image, 0)
 
     assert isinstance(result, str)
     assert "# Test Header" in result
@@ -399,7 +334,7 @@ async def test_ollama_base64_image_mode(
 
 @pytest.mark.asyncio
 @patch("ollama.AsyncClient")
-async def test_ollama_llm_error(mock_async_client, sample_base64_image, mock_pixmap):
+async def test_ollama_llm_error(mock_async_client, sample_base64_image):
     """Test LLMError handling for Ollama."""
     # Mock the Ollama async client
     mock_client = AsyncMock()
@@ -419,14 +354,11 @@ async def test_ollama_llm_error(mock_async_client, sample_base64_image, mock_pix
         image_mode=None,
         custom_prompt=None,
         detailed_extraction=True,
-        enable_concurrency=True,
-        device=None,
-        num_workers=1,
     )
 
     with patch.object(LLM._ollama.retry, "sleep", AsyncMock()):
         with pytest.raises(LLMError) as exc_info:
-            await llm.generate_markdown(sample_base64_image, mock_pixmap, 0)
+            await llm.generate_markdown(sample_base64_image, None, 0)
     assert "Ollama Model processing failed" in str(exc_info.value)
     # Retries and fallback can cause multiple chat attempts; ensure at least one occurred
     assert mock_client.chat.call_count >= 1
