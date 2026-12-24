@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # The build steps. release.yml pins exact versions, which don't move by
+  # themselves. The Python packages allow newer versions, so only security
+  # fixes are offered for them (a repo setting).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # A release must be two weeks old first; security fixes don't wait.
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]
