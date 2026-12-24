@@ -1,4 +1,4 @@
-markitdown
+markitdown[pdf]
 nltk
 python-Levenshtein
-vision-parse
+vision-parse[openai]

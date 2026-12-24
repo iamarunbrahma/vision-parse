@@ -95,10 +95,11 @@ def save_benchmark_results(results: list, output_file: Path):
 
 def main():
     # Configure input/output paths
-    pdf_path = Path("quantum_computing.pdf")
-    benchmark_results_path = Path("benchmark_results.md")
+    folder = Path(__file__).parent
+    pdf_path = folder / "quantum_computing.pdf"
+    benchmark_results_path = folder / "benchmark_results.md"
 
-    with open(Path("ground_truth.md"), "r") as f:
+    with open(folder / "ground_truth.md", "r") as f:
         ground_truth = f.read()
 
     # Initialize parsers
