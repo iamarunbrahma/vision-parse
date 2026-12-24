@@ -181,7 +181,7 @@ with VisionParser(
         "AZURE_ENDPOINT_URL": "https://your-resource.openai.azure.com/",
         "AZURE_DEPLOYMENT_NAME": "your-deployment-name",
         "AZURE_OPENAI_API_KEY": "your-azure-api-key",
-        "AZURE_OPENAI_API_VERSION": "2024-08-01-preview",
+        "AZURE_OPENAI_API_VERSION": "2025-04-01-preview",
     },
 ) as parser:
     pages = parser.convert_pdf("input_document.pdf")
