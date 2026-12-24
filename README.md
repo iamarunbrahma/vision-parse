@@ -281,9 +281,17 @@ Since there are no other ground truth data available for this task, I relied on 
 > [!NOTE]
 > I used gpt-4o model for Vision Parse to extract markdown content from the pdf documents. I have used model parameter settings as in `scoring.py` script. The above results may vary depending on the model you choose for Vision Parse and the model parameter settings.
 
+The scripts in `benchmarks` use a one-page sample PDF and run each parser three times:
+
+| Parser | Accuracy Score | Details |
+|:-------:|:---------------:|:-------:|
+| Vision Parse with `gpt-4o` | 88% | [January 2025](benchmarks/benchmark_results.md), `scoring.py` now uses `gpt-6-luna` |
+| Vision Parse with `deepseek-ocr:3b` (local) | 81% | [December 2026](benchmarks/benchmark_results_deepseek_ocr.md) |
+| MarkItDown | 52% | The same in both |
+
 ### Run Your Own Benchmarks
 
-You can benchmark the performance of Vision Parse on your machine using your own dataset. Run `scoring.py` to generate a detailed comparison report in the output directory.
+You can benchmark the performance of Vision Parse on your machine using your own dataset. Run `scoring.py` (OpenAI) or `scoring_deepseek_ocr.py` (local, needs [Ollama](docs/ollama_setup.md) and downloads 6.7 GB) to generate a detailed comparison report in the output directory.
 
 1. Install packages from requirements.txt:
 ```bash
@@ -294,6 +302,9 @@ pip install --no-cache-dir -r benchmarks/requirements.txt
 ```bash
 # Change `pdf_path` to your pdf file path and `benchmark_results_path` to your desired output path
 python benchmarks/scoring.py
+
+# Or with DeepSeek-OCR in Ollama, where the output path is `results_path`
+python benchmarks/scoring_deepseek_ocr.py
 ```
 
 ## 🤝 Contributing
