@@ -1,0 +1,70 @@
+---
+title: "Supported Models"
+description: "Compare local OCR engines, Ollama vision models, and cloud Vision APIs supported by Vision Parse."
+---
+
+Vision Parse ships with built-in routing for local CPU OCR models, local Ollama models, PaddleOCR-VL, and cloud Vision APIs. Any additional vision-capable model pulled into Ollama is discovered automatically.
+
+## Model comparison
+
+| Model Name | Provider | Download Size | Best For | Limitations |
+|:---|:---|:---|:---|:---|
+| `indra-tiny` | Indra OCR | 1 MB | Default. Fast CPU parsing of printed Latin text and tables | No equations, handwriting, or non-Latin scripts |
+| `indra-ocr` | Indra OCR | 114 MB | Handwriting and 80+ languages offline on CPU | Misses many longer equations; separate license below |
+| `gpt-6-luna` | OpenAI | Cloud | Lowest-cost OpenAI vision model for mixed layouts | Requires OpenAI API key |
+| `gpt-6.1-terra` | OpenAI | Cloud | Complex layouts, dense tables, and math | Higher API cost than `gpt-6-luna` |
+| `gemini-3.5-flash-lite` | Google | Cloud | Lowest-cost Gemini vision model | Requires Gemini API key |
+| `gemini-3.6-flash` | Google | Cloud | Complex layouts, dense tables, and math | Higher API cost than `gemini-3.5-flash-lite` |
+| `mistral-ocr-latest` | Mistral | Cloud | Dedicated document OCR priced per page | OCR-only; ignores `custom_prompt` and `detailed_extraction` |
+| `qwen3.5:2b-q4_K_M` | Ollama | 1.9 GB | Local equations, headings, and prose on modest hardware | Weaker on dense tables and forms |
+| `qwen3.5:4b-q4_K_M` | Ollama | 3.3 GB | Higher accuracy than 2B while staying local | Slower than 2B |
+| `glm-ocr` | Ollama | 2.7 GB | Local 0.9B OCR model for text and numbers | Sometimes drops heading marks or table headers |
+| `deepseek-ocr` | Ollama | 6.7 GB | Local 3B OCR model for text and equations | Unreliable on dense tables and forms |
+| `paddleocr-vl` | PaddleOCR + Ollama | 2 GB | Strongest local option for research papers with equations and tables | Needs `vision-parse[paddle]`; warns if dense forms truncate |
+| `gemma4:e4b` | Ollama | 6.6 to 9.5 GB | Local plain text documents | Weaker on tables with empty cells |
+
+## Local OCR models
+
+### `indra-tiny` and `indra-ocr`
+
+Both models run in-process on CPU via ONNX Runtime without Ollama or network calls after their initial Hugging Face download.
+
+- `indra-tiny` is licensed under Apache 2.0.
+- `indra-ocr` uses [Datalab's license](https://huggingface.co/datalab-to/indra-ocr/blob/main/LICENSE): free for research and personal use, not for companies with more than $5 million in revenue or funding, or for products competing with Datalab.
+
+<Warning>
+`indra-tiny` outputs wrong characters rather than raising an error on equations, handwriting, or non-Latin scripts (Hindi, Chinese, Arabic, Russian, etc.). Switch to `indra-ocr`, `paddleocr-vl`, Ollama, or a cloud Vision model for those documents.
+</Warning>
+
+Both Indra models keep headers, footers, and page numbers by default (`furniture=True`). Pass `furniture=False` to drop them:
+
+```python
+from vision_parse import VisionParser
+
+with VisionParser(model_name="indra-tiny", furniture=False) as parser:
+    pages = parser.convert_pdf("book.pdf")
+```
+
+### `paddleocr-vl`
+
+`paddleocr-vl` pairs PaddleOCR's local ONNX layout/table detector with a 2 GB vision-language model served by Ollama. Pass `PaddleOCRVL` keyword arguments directly to `VisionParser`:
+
+```python
+from vision_parse import VisionParser
+
+with VisionParser(
+    model_name="paddleocr-vl",
+    markdown_ignore_labels=["header", "footer", "number"],
+) as parser:
+    pages = parser.convert_pdf("arxiv_paper.pdf")
+```
+
+## OCR-only models vs general Vision LLMs
+
+OCR-only models (`indra-tiny`, `indra-ocr`, `glm-ocr`, `deepseek-ocr`, `mistral-ocr-latest`, and `paddleocr-vl`) use fixed prompts or dedicated OCR pipelines. They log a warning and ignore `custom_prompt` and `detailed_extraction`.
+
+Indra and PaddleOCR return tables as HTML (`<table>`, `<tr>`, `<td>`); general Vision LLMs return pipe-delimited markdown tables.
+
+## Custom Ollama models
+
+If you pass a `model_name` that is not in `SUPPORTED_MODELS`, Vision Parse queries your Ollama server (`OLLAMA_HOST` or `http://localhost:11434`), checks whether the model reports vision capability (`capabilities: ["vision"]` or `families: ["clip"]`), and uses it if supported. Otherwise it raises `UnsupportedModelError`.

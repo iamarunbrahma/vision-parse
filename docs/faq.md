@@ -1,32 +1,41 @@
-# Frequently Asked Questions (FAQ)
+---
+title: "FAQ"
+description: "Common questions on scanned PDFs, latency, extraction accuracy, memory usage, and model tuning."
+---
 
-1. **Does it work for scanned PDF documents?**
+## Does Vision Parse work on scanned PDFs?
 
-    Yes, Vision Parse is specifically designed to handle scanned PDF documents effectively. It uses advanced Vision LLMs to extract text, tables, images, and LaTeX equations from both regular and scanned PDF documents with high precision.
+Yes. Every page is rendered to an image before going to the OCR engine or Vision LLM, so Vision Parse reads scanned PDFs, mixed image-and-text pages, tables, and equations the same way it reads digital PDFs.
 
-2. **I am facing latency issues while running Ollama models locally. How can I improve the performance of locally hosted vision models?**
+## Why are local Ollama models slow, and how can I speed them up?
 
-    This is a known limitation with locally hosted Ollama models. Here are some solutions:
+Vision encoders and token generation in Ollama are compute-heavy on CPUs and laptop GPUs. Four changes make the biggest difference:
 
-    - **Use the Default Model**: `indra-tiny` runs on the CPU without Ollama and takes about a second per page, for printed text and tables without equations.
-    - **Use API-based Models**: For better performance, consider using API-based models like OpenAI or Gemini, which are significantly faster and more accurate.
-    - **Enable Concurrency**: Set `enable_concurrency` to `True` so that multiple pages are processed in parallel, thereby reducing latency. Ollama usually answers one request at a time, so also start it with `OLLAMA_NUM_PARALLEL=4 ollama serve` (each extra request needs more memory).
-    - **Disable Detailed Extraction**: Disable the `detailed_extraction` parameter for simpler PDF documents, which can improve latency.
+- **Use `indra-tiny` for Latin text and tables**: it runs on CPU without Ollama and processes pages much faster than local LLMs (often under a second per page, and faster with `enable_concurrency=True`).
+- **Use an API provider for complex pages**: `gpt-6-luna`, `gemini-3.5-flash-lite`, and `mistral-ocr-latest` are faster than local Ollama models on dense layouts and equations.
+- **Enable concurrency**: pass `enable_concurrency=True`. For Ollama, start the server with `OLLAMA_NUM_PARALLEL=4 ollama serve` (watch RAM/VRAM, as each parallel slot adds KV-cache memory).
+- **Use JPEG encoding and disable detailed extraction**: pass `PDFPageConfig(dpi=200, image_format="jpeg")` and keep `detailed_extraction=False` on straightforward pages.
 
-3. **The local model was hallucinating and unable to extract content accurately from the PDF document. How can I improve the extraction accuracy of locally hosted vision models?**
+## How do I reduce hallucinations or missing text with local models?
 
-    To improve extraction accuracy with a local model:
-    
-    - **Adjust Model Parameters**: Lower the `temperature` and `top_p` to reduce hallucinations. Do not go down to 0 with Qwen 3.5, as it then repeats itself on pages with charts and tables until Ollama stops it.
-    - **Define Custom Prompts**: By defining custom prompts according to your document structure, you can guide the model to extract content more accurately.
-    - **Enable Detailed Extraction**: Enabling `detailed_extraction` will help the Vision LLM detect the presence of images, LaTeX equations, structured, and semi-structured tables, and then extract them with high accuracy.
-    - **Consider Using Alternative Models**: Try `paddleocr-vl` for research papers with equations, `indra-tiny` for documents with many tables, or API-based models like gemini-3.5-flash-lite or gpt-6-luna for better accuracy and performance.
+- **Adjust sampling parameters**: try `temperature=0.7` and `top_p=0.5`. Do not drop `temperature` to `0` on Qwen 3.5, which can cause it to repeat lines on charts and tables until truncated.
+- **Raise context and output limits**: for dense pages on Ollama, pass `num_ctx=16384` and `num_predict=8092`. Avoid raising `repeat_penalty`, which causes models to skip repeated words and table cells.
+- **Enable two-pass extraction**: set `detailed_extraction=True` on general Vision LLMs (OpenAI, Gemini, Qwen, Gemma) when pages mix tables, equations, and prose.
+- **Add a custom prompt**: pass `custom_prompt` with formatting rules tailored to your document type.
+- **Pick a specialized model**: use `paddleocr-vl` for research papers with equations, `indra-tiny` for high-volume Latin text and tables, or `gemini-3.5-flash-lite` / `gpt-6-luna` for mixed complex layouts.
 
-4. **What are the recommended values for model parameters such as temperature, top_p, etc., to improve extraction accuracy?**
+## How does Vision Parse behave on low-RAM PCs or containers?
 
-    Here are the recommended values for model parameters to improve extraction accuracy:
-    - Set `temperature` to 0.7 and `top_p` to 0.5.
-    - For Ollama models, increase `num_ctx` to 16384 and `num_predict` to 8092 (depending on the model size). Do not raise `repeat_penalty`, as it makes the model drop repeated words and table cells.
-    - For OpenAI models, increase `max_completion_tokens` to 8192 (depending on the model size).
+Vision Parse reads available system RAM (and Linux cgroup limits in Docker/Kubernetes) and adjusts automatically:
 
-    Note: The recommended values are generic and may need to be adjusted based on your document structure and the model's capabilities.
+- Parallel Indra workers, local Ollama concurrency, and simultaneous 400 DPI page renders are capped so large PDFs do not OOM the process.
+- Large local Ollama models (`deepseek-ocr`, `gemma4:e4b`, etc.) switch their default `OLLAMA_KEEP_ALIVE` from `-1` to `"5m"` when RAM is tight so multi-GB weights do not stay pinned after a run.
+- Use `with VisionParser(...) as parser:` or call `parser.unload()` to free local ONNX readers and evict Ollama models immediately.
+
+## Which models ignore `custom_prompt` and `detailed_extraction`?
+
+OCR-only models (`indra-tiny`, `indra-ocr`, `glm-ocr`, `deepseek-ocr`, `mistral-ocr-latest`, and `paddleocr-vl`) use fixed prompts or dedicated OCR pipelines, so they log a warning and ignore both parameters.
+
+## What happens if one page fails midway through a PDF?
+
+`convert_pdf()` raises `VisionParserError`. All pages converted before the failed page are stored on the exception in `err.converted_pages`, so you do not lose earlier work.

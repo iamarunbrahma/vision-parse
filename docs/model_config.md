@@ -1,58 +1,76 @@
-## Custom Configuration for Vision LLM providers:
+---
+title: "Model Configuration"
+description: "Provider-specific settings for Ollama, OpenAI, Azure OpenAI, Google Gemini, Mistral, Indra OCR, and PaddleOCR-VL."
+---
 
-### Ollama Client:
+Pass provider settings through `ollama_config`, `openai_config`, or `gemini_config`, and model-specific generation arguments as keyword arguments to `VisionParser`.
 
-Pass the following configuration settings to `ollama_config` parameter while initializing the VisionParser class.
+## Ollama
 
-| **Custom Configuration** | **Description** |
-|:---------:|:-----------:|
-| OLLAMA_REQUEST_TIMEOUT | Timeout for requests to the Ollama server (by default, it's set to 240.0) |
-| OLLAMA_KEEP_ALIVE | How long the model stays in memory, such as "10m" (defaults to -1 when memory is plentiful, or "5m" for large local models when RAM is tight) |
-| OLLAMA_HOST | Host URL for the Ollama server (by default, the `OLLAMA_HOST` environment variable, then http://localhost:11434 ) |
+Pass these keys in `ollama_config`:
 
-`paddleocr-vl` uses only `OLLAMA_HOST`.
+| Key | Description |
+|:---|:---|
+| `OLLAMA_REQUEST_TIMEOUT` | Request timeout in seconds (default: `240.0`) |
+| `OLLAMA_KEEP_ALIVE` | How long Ollama keeps the model in memory, such as `"10m"` (defaults to `-1` when RAM is plentiful, or `"5m"` for large local models when RAM is tight) |
+| `OLLAMA_HOST` | Ollama server URL (defaults to the `OLLAMA_HOST` environment variable, then `http://localhost:11434`) |
 
-For model-specific parameters (like temperature, top_p, etc.), please refer to the [Ollama Model Parameters documentation](https://github.com/ollama/ollama/blob/main/docs/modelfile.md#valid-parameters-and-values). You can pass model-specific parameters as additional kwargs to the `VisionParser` class, for example `num_ctx=16384` (by default, it's set to 8192), `num_gpu` for the number of layers on the GPU and `num_thread` for the number of CPU threads.
+`paddleocr-vl` reads only `OLLAMA_HOST` from `ollama_config`.
 
-`OLLAMA_NUM_PARALLEL` is a setting of the server, so set it where you start Ollama: `OLLAMA_NUM_PARALLEL=4 ollama serve`.
+Model parameters from the [Ollama Modelfile documentation](https://github.com/ollama/ollama/blob/main/docs/modelfile.md#valid-parameters-and-values) can be passed as extra keyword arguments to `VisionParser`, such as `num_ctx=16384` (default `8192`), `num_gpu`, or `num_thread`.
 
-### OpenAI Client:
+`OLLAMA_NUM_PARALLEL` is configured on the Ollama server when you start it:
 
-Pass the following configuration settings to `openai_config` parameter while initializing the VisionParser class.
+```bash
+OLLAMA_NUM_PARALLEL=4 ollama serve
+```
 
-| **Custom Configuration** | **Description** |
-|:---------:|:-----------:|
-| OPENAI_BASE_URL | Base URL for the OpenAI server (by default, it's set to None) |
-| OPENAI_MAX_RETRIES | Maximum number of retries for OpenAI requests (by default, it's set to 3) |
-| OPENAI_TIMEOUT | Timeout for OpenAI requests (by default, it's set to 240.0) |
-| OPENAI_DEFAULT_HEADERS | Default headers for OpenAI requests (by default, it's set to None) |
+## OpenAI
 
-For model-specific parameters (like temperature, max_tokens, etc.), please refer to the [OpenAI Chat Completion API documentation](https://platform.openai.com/docs/api-reference/chat/create). You can pass model-specific parameters as additional kwargs to the `VisionParser` class.
+Pass these keys in `openai_config`:
 
-### Azure OpenAI Client:
+| Key | Description |
+|:---|:---|
+| `OPENAI_BASE_URL` | Custom API base URL (default: `None`) |
+| `OPENAI_MAX_RETRIES` | Retry count on transient errors (default: `3`) |
+| `OPENAI_TIMEOUT` | Request timeout in seconds (default: `240.0`) |
+| `OPENAI_DEFAULT_HEADERS` | Extra HTTP headers sent on each request (default: `None`) |
 
-Pass the following configuration settings to `openai_config` parameter while initializing the VisionParser class.
+Additional keyword arguments (such as `max_completion_tokens`) pass through to the [OpenAI Chat Completions API](https://platform.openai.com/docs/api-reference/chat/create). For `gpt-6*` models, Vision Parse sets `reasoning_effort="none"` by default so `temperature` and `top_p` remain valid unless you override it.
 
-| **Custom Configuration** | **Description** |
-|:---------:|:-----------:|
-| AZURE_OPENAI_API_KEY | Azure OpenAI API key |
-| AZURE_ENDPOINT_URL | Azure OpenAI Endpoint URL |
-| AZURE_DEPLOYMENT_NAME | Azure OpenAI Deployment Name |
-| AZURE_OPENAI_API_VERSION | Azure OpenAI API Version (by default, it's set to "2024-08-01-preview") |
+## Azure OpenAI
 
-### Gemini Client:
+Pass these keys in `openai_config`:
 
-Everything in `gemini_config` is passed to `genai.Client`, for example `{"http_options": {"timeout": 60000}}`. The timeout is in milliseconds (by default, it's set to 240000). `google-genai` 1.21 to 1.53 ignores it when `aiohttp` is installed, so use another version then. You can pass model-specific parameters such as `max_output_tokens` as additional kwargs to the `VisionParser` class.
+| Key | Description |
+|:---|:---|
+| `AZURE_OPENAI_API_KEY` | Azure OpenAI API key (falls back to `api_key` or the `AZURE_OPENAI_API_KEY` environment variable) |
+| `AZURE_ENDPOINT_URL` | Azure OpenAI resource endpoint URL |
+| `AZURE_DEPLOYMENT_NAME` | Deployment name in Azure (overrides `model_name` when set) |
+| `AZURE_OPENAI_API_VERSION` | API version string (default: `"2024-08-01-preview"`) |
 
-### Mistral Client:
+## Google Gemini
 
-Pass the key as `api_key`, or set the `MISTRAL_API_KEY` environment variable. Additional kwargs are sent with each request, see the [Mistral OCR API documentation](https://docs.mistral.ai/api/endpoint/ocr).
+Every key in `gemini_config` is forwarded to `genai.Client`, for example `{"http_options": {"timeout": 60000}}`. Timeouts are in milliseconds and default to `240000` (4 minutes).
 
-### Indra OCR:
+`google-genai` versions `1.21` through `1.53` ignore request timeouts when `aiohttp` is installed; upgrade to `1.54+` or uninstall `aiohttp` if you hit that range. Additional keyword arguments such as `max_output_tokens` pass through to `GenerateContentConfig`.
 
-Additional kwargs are passed to `indra_ocr.load`, for example `threads=8`, or `furniture=False` to leave out headers, footers and page numbers. Pages are drawn at 200 dpi unless you pass your own `page_config`, and run in parallel across worker readers when `enable_concurrency=True`.
+## Mistral OCR
 
-### Performance & Resource Cleanup:
+Pass your API key as `api_key` or set the `MISTRAL_API_KEY` environment variable. Extra keyword arguments are merged into the JSON body sent to the [Mistral OCR endpoint](https://docs.mistral.ai/api/endpoint/ocr).
 
-- Use `with VisionParser(...) as parser:` or call `parser.close()` to release loaded local OCR models and close open HTTP clients. Call `parser.unload()` to also evict an Ollama model from memory (`keep_alive=0`).
-- Pass `PDFPageConfig(image_format="jpeg")` for faster page encoding and smaller payloads with API and Ollama models (default is lossless `"png"`).
+## Indra OCR
+
+Extra keyword arguments pass through to `indra_ocr.load`, such as `threads=8`, `math=False` (for `indra-ocr`), or `furniture=False` to omit headers, footers, and page numbers.
+
+Pages render at 200 DPI unless you pass a custom `PDFPageConfig`. When `enable_concurrency=True`, Vision Parse runs independent reader workers in parallel, automatically capped to fit available system or container RAM.
+
+## PaddleOCR-VL
+
+Extra keyword arguments pass through to `PaddleOCRVL`, such as `markdown_ignore_labels=["header", "footer", "number"]` or `use_chart_recognition=True`. Pages render at 200 DPI by default.
+
+## Performance and resource cleanup
+
+- Wrap `VisionParser` in a `with` block or call `parser.close()` to release local OCR models and close open HTTP clients.
+- Call `parser.unload()` to also evict a local Ollama model from RAM/VRAM (`keep_alive=0`).
+- Pass `PDFPageConfig(image_format="jpeg")` for faster page encoding and smaller uploads with API and Ollama models (default is lossless `"png"`).

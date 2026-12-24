@@ -1,0 +1,135 @@
+---
+title: "Quickstart"
+description: "Install Vision Parse and convert your first PDF to markdown in under two minutes."
+---
+
+## Prerequisites
+
+- Python 3.9 or newer (`indra-tiny` and `indra-ocr` require Python 3.10 to 3.14, and up to 3.13 on Intel Macs)
+- On macOS, Python 3.13 needs macOS 13 or later, and Python 3.14 needs macOS 14 or later
+- [Ollama](/ollama_setup) if you plan to run local Ollama vision models or `paddleocr-vl`
+- An API key if you plan to use OpenAI, Azure OpenAI, Google Gemini, or Mistral OCR
+
+## Install
+
+<CodeGroup>
+```bash Core (Indra OCR, Ollama, Mistral)
+pip install vision-parse
+```
+
+```bash OpenAI and Gemini extras
+pip install 'vision-parse[all]'
+```
+
+```bash Single cloud provider
+pip install 'vision-parse[openai]'
+# or
+pip install 'vision-parse[gemini]'
+```
+
+```bash PaddleOCR-VL (Python 3.9 to 3.13)
+pip install 'vision-parse[paddle]'
+```
+</CodeGroup>
+
+On headless Linux servers without desktop packages, install OpenCV's system libraries before using `paddle`:
+
+```bash
+apt install libgl1 libglib2.0-0
+```
+
+## Convert your first PDF
+
+By default, `VisionParser()` uses `indra-tiny` at 200 DPI on the CPU. The 1 MB model downloads once on the first `convert_pdf()` call and caches locally.
+
+```python
+from vision_parse import VisionParser
+
+with VisionParser() as parser:
+    pages = parser.convert_pdf("invoice.pdf")
+
+for i, text in enumerate(pages, start=1):
+    print(f"--- Page {i} ---\n{text}")
+```
+
+Using `with VisionParser() as parser:` closes open HTTP pools and frees loaded local OCR models when the block exits.
+
+## Switch to another provider
+
+<CodeGroup>
+```python OpenAI
+from vision_parse import PDFPageConfig, VisionParser
+
+with VisionParser(
+    model_name="gpt-6-luna",
+    api_key="your-openai-api-key",
+    page_config=PDFPageConfig(dpi=300, image_format="jpeg"),
+    enable_concurrency=True,
+) as parser:
+    pages = parser.convert_pdf("paper.pdf")
+```
+
+```python Google Gemini
+from vision_parse import VisionParser
+
+with VisionParser(
+    model_name="gemini-3.5-flash-lite",
+    api_key="your-gemini-api-key",
+    enable_concurrency=True,
+) as parser:
+    pages = parser.convert_pdf("paper.pdf")
+```
+
+```python Mistral OCR
+from vision_parse import VisionParser
+
+with VisionParser(
+    model_name="mistral-ocr-latest",
+    api_key="your-mistral-api-key",
+    enable_concurrency=True,
+) as parser:
+    pages = parser.convert_pdf("paper.pdf")
+```
+
+```python Local Ollama
+from vision_parse import VisionParser
+
+parser = VisionParser(
+    model_name="qwen3.5:2b-q4_K_M",
+    temperature=0.4,
+    top_p=0.5,
+)
+pages = parser.convert_pdf("paper.pdf")
+parser.unload()  # Evicts the model from Ollama RAM/VRAM immediately
+```
+
+```python PaddleOCR-VL
+from vision_parse import VisionParser
+
+with VisionParser(model_name="paddleocr-vl") as parser:
+    pages = parser.convert_pdf("research_paper.pdf")
+```
+</CodeGroup>
+
+## Extract embedded images
+
+Set `image_mode` to keep pictures found on each page:
+
+- `image_mode="url"` saves extracted figures as `image_<page>_<number>.png` in the current working directory and appends markdown links. Convert each PDF in its own directory so filenames do not collide.
+- `image_mode="base64"` embeds each figure directly as a `data:image/png;base64,...` link.
+- `image_mode=None` (default) skips image extraction.
+
+## Handle partial failures
+
+If one page fails, `convert_pdf()` raises `VisionParserError` and preserves every page converted before the failure in `err.converted_pages`:
+
+```python
+from vision_parse import VisionParser, VisionParserError
+
+with VisionParser(model_name="gpt-6-luna", api_key="your-key") as parser:
+    try:
+        pages = parser.convert_pdf("long_doc.pdf")
+    except VisionParserError as err:
+        print(f"Stopped with {len(err.converted_pages)} pages saved: {err}")
+        pages = err.converted_pages
+```

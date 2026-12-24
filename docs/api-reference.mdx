@@ -1,0 +1,115 @@
+---
+title: "API Reference"
+description: "Classes, configuration objects, methods, constants, and exceptions exported by vision_parse."
+---
+
+All public symbols are exported lazily from the top-level `vision_parse` package:
+
+```python
+from vision_parse import (
+    VisionParser,
+    PDFPageConfig,
+    SUPPORTED_MODELS,
+    VisionParserError,
+    UnsupportedFileError,
+    UnsupportedModelError,
+    LLMError,
+    ImageExtractionError,
+    __version__,
+)
+```
+
+## `VisionParser`
+
+```python
+class VisionParser:
+    def __init__(
+        self,
+        page_config: PDFPageConfig | None = None,
+        model_name: str = "indra-tiny",
+        api_key: str | None = None,
+        temperature: float = 0.7,
+        top_p: float = 0.7,
+        ollama_config: dict | None = None,
+        openai_config: dict | None = None,
+        gemini_config: dict | None = None,
+        image_mode: Literal["url", "base64", None] = None,
+        custom_prompt: str | None = None,
+        detailed_extraction: bool = False,
+        extraction_complexity: bool = False,  # deprecated alias for detailed_extraction
+        enable_concurrency: bool = False,
+        num_workers: int | None = None,
+        **kwargs,
+    )
+```
+
+### Parameters
+
+| Parameter | Default | Description |
+|:---|:---|:---|
+| `page_config` | `None` | Page rendering settings. Defaults to `PDFPageConfig(dpi=200)` for `indra` and `paddle`, and `PDFPageConfig(dpi=400)` for all other providers |
+| `model_name` | `"indra-tiny"` | Any model in `SUPPORTED_MODELS` or a vision-capable model pulled in Ollama |
+| `api_key` | `None` | API key for OpenAI, Gemini, or Mistral (falls back to provider environment variables where supported) |
+| `temperature` | `0.7` | Sampling temperature for general Vision LLMs |
+| `top_p` | `0.7` | Nucleus sampling parameter for general Vision LLMs |
+| `ollama_config` | `None` | Dict with `OLLAMA_HOST`, `OLLAMA_REQUEST_TIMEOUT`, `OLLAMA_KEEP_ALIVE` |
+| `openai_config` | `None` | Dict with OpenAI or Azure OpenAI settings (see [Model Configuration](/model_config)) |
+| `gemini_config` | `None` | Dict of keyword arguments passed to `google.genai.Client` |
+| `image_mode` | `None` | `"url"` saves extracted pictures as `image_<page>_<number>.png`, `"base64"` embeds data URIs, `None` omits pictures |
+| `custom_prompt` | `None` | Extra instructions appended to the default markdown prompt (ignored by OCR-only models) |
+| `detailed_extraction` | `False` | Runs a JSON layout-inspection pass before markdown generation (ignored by OCR-only models) |
+| `enable_concurrency` | `False` | Processes multiple pages in parallel (bounded automatically by available RAM for local models) |
+| `num_workers` | `None` | Worker limit when `enable_concurrency=True`; auto-detected from CPU/GPU and RAM when `None` |
+| `**kwargs` | `{}` | Forwarded to the active provider (`indra_ocr.load`, `PaddleOCRVL`, Ollama `options`, OpenAI `chat.completions.create`, Gemini `GenerateContentConfig`, or Mistral JSON payload) |
+
+### Methods
+
+#### `convert_pdf(pdf_path) -> list[str]`
+
+Converts every page in `pdf_path` (`str` or `os.PathLike`) and returns one markdown string per page in page order.
+
+- Raises `FileNotFoundError` if the path does not exist or is not a file.
+- Raises `UnsupportedFileError` if the file extension is not `.pdf`.
+- Raises `VisionParserError` if rendering or model extraction fails on a page. Earlier pages are preserved in `err.converted_pages`.
+
+#### `close(unload_model: bool = False) -> None`
+
+Releases loaded local OCR readers, shuts down `indra_ocr`'s internal thread pool, closes open sync HTTP clients, and triggers memory cleanup. Entering `with VisionParser(...) as parser:` calls `close()` on exit.
+
+#### `unload() -> None`
+
+Shorthand for `close(unload_model=True)`. Also sends `keep_alive=0` to Ollama so loaded Ollama or `paddleocr-vl` models are evicted from RAM/VRAM immediately.
+
+## `PDFPageConfig`
+
+```python
+class PDFPageConfig:
+    def __init__(
+        self,
+        dpi: int = 400,
+        include_annotations: bool = True,
+        image_format: Literal["png", "jpeg"] = "png",
+    )
+```
+
+| Field | Default | Description |
+|:---|:---|:---|
+| `dpi` | `400` | Render resolution (must be `>= 1`). Oversized pages are scaled down to fit `MAX_PAGE_PIXELS` and `MAX_PAGE_SIDE` |
+| `include_annotations` | `True` | Draws PDF annotations and filled form fields into the rendered image |
+| `image_format` | `"png"` | Image encoding for API and Ollama models: `"png"` (lossless, `compress_level=1`) or `"jpeg"` (`quality=92`, faster and smaller) |
+
+Includes `model_dump() -> dict` returning `{"dpi": ..., "include_annotations": ..., "image_format": ...}`.
+
+## `SUPPORTED_MODELS`
+
+`dict[str, str]` mapping built-in model names to provider names (`"indra"`, `"ollama"`, `"openai"`, `"gemini"`, `"mistral"`, `"paddle"`).
+
+## Exceptions
+
+| Exception | When it is raised |
+|:---|:---|
+| `VisionParserError` | Conversion failed on a page or document; inspect `err.converted_pages` (`list[str]`) for pages completed before the failure |
+| `UnsupportedFileError` | Input path does not end with `.pdf` |
+| `UnsupportedModelError` | `model_name` is not in `SUPPORTED_MODELS` and was not found as a vision model in Ollama |
+| `LLMError` | Missing provider configuration/API key, failed model download/load, or failed model API/OCR call |
+| `ImageExtractionError` | Picture cropping or encoding failed (logged as a warning by `VisionParser`, raised directly when calling `ImageData` helpers) |
