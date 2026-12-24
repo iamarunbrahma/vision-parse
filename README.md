@@ -177,7 +177,7 @@ This package supports the following Vision LLM models:
 | gemini-3.5-flash-lite | Google | Lowest cost |
 | gemini-3.6-flash | Google | More capable, costs more |
 | qwen3.5:2b-q4_K_M | Ollama | Default model, 1.9 GB download |
-| qwen3.5:4b-q4_K_M | Ollama | Slower than the 2B model, 3.3 GB download |
+| qwen3.5:4b-q4_K_M | Ollama | More accurate than the 2B model but slower, 3.3 GB download |
 | glm-ocr | Ollama | 0.9B model made for OCR, best for tables (may return them as HTML) |
 | gemma4:e4b | Ollama | Good for plain text, weaker on tables with empty cells |
 
