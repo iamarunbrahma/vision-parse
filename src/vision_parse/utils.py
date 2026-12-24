@@ -156,7 +156,17 @@ class ImageData:
                     # Pictures in one row can start a few pixels apart
                     return round(box[1] / img_height * 50), box[0]
 
+                # A crafted PDF can draw one picture thousands of times
+                area_left = 4 * img_width * img_height
+
                 for x, y, w, h in sorted(boxes, key=reading_order):
+                    area_left -= w * h
+                    if area_left < 0:
+                        _logger.warning(
+                            "Too many overlapping pictures on page %d, left some out",
+                            page_number + 1,
+                        )
+                        break
                     region = page_image[y : y + h, x : x + w].copy()
 
                     # Encode image based on mode

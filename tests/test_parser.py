@@ -5,6 +5,7 @@ import io
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
+import numpy as np
 import pypdfium2 as pdfium
 from PIL import Image
 from vision_parse import (
@@ -13,6 +14,7 @@ from vision_parse import (
     VisionParser,
     PDFPageConfig,
 )
+from vision_parse.utils import ImageData
 
 QWEN = "qwen3.5:2b-q4_K_M"
 
@@ -75,6 +77,14 @@ def test_picture_links_without_detailed_extraction(tmp_path, monkeypatch):
     )
     width, height = Image.open("image_1_1.png").size
     assert abs(width - 200 * 400 / 72) < 3 and abs(height - 100 * 400 / 72) < 3
+
+
+def test_overlapping_pictures_are_limited(tmp_path, monkeypatch):
+    """Test that a small PDF can't fill the disk with cuts of the same page."""
+    monkeypatch.chdir(tmp_path)
+    page = np.zeros((1000, 1000, 3), np.uint8)
+    boxes = [(x, 0, 900, 1000) for x in range(100)]
+    assert len(ImageData.extract_images(page, "url", 0, boxes=boxes)) == 4
 
 
 # A page with a filled-in form field that draws a black box
