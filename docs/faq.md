@@ -8,18 +8,19 @@
 
     This is a known limitation with locally hosted Ollama models. Here are some solutions:
 
+    - **Use the Default Model**: `indra-tiny` runs on the CPU without Ollama and takes about a second per page, for printed text and tables without equations.
     - **Use API-based Models**: For better performance, consider using API-based models like OpenAI or Gemini, which are significantly faster and more accurate.
-    - **Enable Concurrency**: Set `enable_concurrency` to `True` so that multiple pages are processed in parallel, thereby reducing latency. You can also increase the value of `OLLAMA_NUM_PARALLEL` to maximize the number of pages that can be processed in parallel.
+    - **Enable Concurrency**: Set `enable_concurrency` to `True` so that multiple pages are processed in parallel, thereby reducing latency. Ollama usually answers one request at a time, so also start it with `OLLAMA_NUM_PARALLEL=4 ollama serve` (each extra request needs more memory).
     - **Disable Detailed Extraction**: Disable the `detailed_extraction` parameter for simpler PDF documents, which can improve latency.
 
 3. **The local model was hallucinating and unable to extract content accurately from the PDF document. How can I improve the extraction accuracy of locally hosted vision models?**
 
     To improve extraction accuracy with a local model:
     
-    - **Adjust Model Parameters**: Lower the `temperature` and `top_p` for more deterministic outputs and to reduce hallucinations.
+    - **Adjust Model Parameters**: Lower the `temperature` and `top_p` to reduce hallucinations. Do not go down to 0 with Qwen 3.5, as it then repeats itself on pages with charts and tables until Ollama stops it.
     - **Define Custom Prompts**: By defining custom prompts according to your document structure, you can guide the model to extract content more accurately.
     - **Enable Detailed Extraction**: Enabling `detailed_extraction` will help the Vision LLM detect the presence of images, LaTeX equations, structured, and semi-structured tables, and then extract them with high accuracy.
-    - **Consider Using Alternative Models**: Try `glm-ocr` for documents with many tables, or API-based models like gemini-3.5-flash-lite or gpt-6-luna for better accuracy and performance.
+    - **Consider Using Alternative Models**: Try `indra-tiny` for documents with many tables, or API-based models like gemini-3.5-flash-lite or gpt-6-luna for better accuracy and performance.
 
 4. **What are the recommended values for model parameters such as temperature, top_p, etc., to improve extraction accuracy?**
 
