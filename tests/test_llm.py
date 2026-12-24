@@ -531,11 +531,14 @@ async def test_gemini_empty_page(mock_client):
 @patch("google.genai.Client")
 def test_gemini_timeout(mock_client, http_options, timeout):
     """Test that Gemini has a time limit, as google-genai would wait forever."""
-    make_llm(
+    llm = make_llm(
         model_name="gemini-3.5-flash-lite",
         api_key="test-key",
         gemini_config={"http_options": http_options} if http_options else None,
     )
+    assert mock_client.call_count == 0
+    llm._ensure_initialized()
+    llm._new_client()
     used = mock_client.call_args.kwargs["http_options"]
     assert used.timeout == timeout
     if isinstance(http_options, types.HttpOptions):
@@ -618,7 +621,9 @@ def test_long_page_that_indra_misses_is_read_in_pieces(monkeypatch, whole, expec
 def test_indra_headers_and_footers_can_be_left_out(monkeypatch):
     indra = MagicMock()
     monkeypatch.setitem(sys.modules, "indra_ocr", indra)
-    make_llm(model_name="indra-tiny", furniture=False)
+    llm = make_llm(model_name="indra-tiny", furniture=False)
+    indra.load.assert_not_called()
+    llm._ensure_initialized()
     indra.load.assert_called_once_with(variant="tiny", furniture=False)
 
 
@@ -659,13 +664,15 @@ async def test_paddle_generate_markdown(monkeypatch, caplog, bottom, warns):
     with patch("ollama.Client") as client:
         client.return_value._client.base_url = "http://127.0.0.1:11434"
         llm = make_llm(model_name="paddleocr-vl", use_chart_recognition=True)
+        paddle.PaddleOCRVL.assert_not_called()
+
+        png = cv2.imencode(".png", np.full((20, 10, 3), 255, np.uint8))[1]
+        result = await llm.generate_markdown(base64.b64encode(png).decode(), None, 0)
 
     options = paddle.PaddleOCRVL.call_args.kwargs
     assert options["vl_rec_server_url"] == "http://127.0.0.1:11434/v1"
     assert options["use_chart_recognition"] is True
 
-    png = cv2.imencode(".png", np.full((20, 10, 3), 255, np.uint8))[1]
-    result = await llm.generate_markdown(base64.b64encode(png).decode(), None, 0)
     assert result == (
         "## 2 Data\n\n"
         "Let $x_{i}$  and ($y$) be top-$K$ here$^{3}$ in $\\mathbb{R}$. It costs\n$ 5 now and $ 6 later."
@@ -682,7 +689,8 @@ def test_paddle_model_is_downloaded_under_its_short_name(monkeypatch):
     with patch("ollama.Client") as client:
         client.return_value.show.side_effect = ollama.ResponseError("not found", 404)
         client.return_value.pull.return_value = []
-        make_llm(model_name="paddleocr-vl")
+        llm = make_llm(model_name="paddleocr-vl")
+        llm._ensure_initialized()
 
     source = "hf.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF"
     client.return_value.pull.assert_called_once_with(source, stream=True)
@@ -695,3 +703,146 @@ def test_paddle_not_installed(monkeypatch):
     monkeypatch.setitem(sys.modules, "paddleocr", None)
     with pytest.raises(ImportError, match=r"vision-parse\[paddle\]"):
         make_llm(model_name="paddleocr-vl")
+
+
+@pytest.mark.asyncio
+@patch("httpx.AsyncClient.post")
+async def test_mistral_jpeg_image_format(mock_post):
+    """Test that jpeg image_format sends image/jpeg data URI."""
+    mock_post.return_value = httpx.Response(200, json={"pages": [{"markdown": "OK"}]})
+    llm = make_llm(
+        model_name="mistral-ocr-latest", api_key="test-key", image_format="jpeg"
+    )
+    assert await llm.generate_markdown("cGFnZQ==", None, 0) == "OK"
+    assert (
+        mock_post.call_args.kwargs["json"]["document"]["image_url"]
+        == "data:image/jpeg;base64,cGFnZQ=="
+    )
+
+
+def test_llm_close_and_unload_releases_resources(monkeypatch):
+    """Test that close() and unload() release local models and close Ollama clients."""
+    indra = MagicMock()
+    monkeypatch.setitem(sys.modules, "indra_ocr", indra)
+    llm = make_llm(model_name="indra-tiny")
+    llm._ensure_initialized()
+    assert llm._indra_reader is not None
+
+    llm.close()
+    assert llm._indra_reader is None
+    assert llm._initialized is False
+
+    # Re-use after close cleanly re-initializes
+    llm._ensure_initialized()
+    assert llm._indra_reader is not None
+
+    # Ollama unload sends keep_alive=0 and closes the sync HTTP client
+    with patch("ollama.Client") as mock_ollama:
+        ollama_llm = make_llm(model_name="qwen3.5:2b-q4_K_M")
+        ollama_llm._ensure_initialized()
+        http_client = MagicMock()
+        ollama_llm.client.__dict__["_client"] = http_client
+
+        ollama_llm.unload()
+        mock_ollama.return_value.chat.assert_called_once_with(
+            model="qwen3.5:2b-q4_K_M", messages=[], keep_alive=0
+        )
+        http_client.close.assert_called_once()
+        assert ollama_llm.client is None
+        assert ollama_llm._initialized is False
+
+
+def test_lazy_image_description_export():
+    """Test that ImageDescription remains importable from vision_parse.llm."""
+    from vision_parse.llm import ImageDescription
+
+    parsed = ImageDescription.model_validate(ANALYSIS)
+    assert parsed.text_detected == "Yes"
+
+
+def test_large_local_ollama_models_adapt_to_low_ram(monkeypatch, caplog):
+    """Test keep_alive, concurrency capping, and warnings for large local Ollama models."""
+    from vision_parse import llm as llm_mod
+
+    eight_gb = 8 * 1024 * 1024 * 1024
+    monkeypatch.setattr(llm_mod, "get_available_memory_bytes", lambda: eight_gb)
+
+    # 8.5 GB deepseek-ocr on an 8 GB PC: avoids pinning forever (-1), caps parallel slots to 1, warns
+    with patch("ollama.Client") as mock_client:
+        mock_client.return_value.show.return_value = {
+            "details": {"parameter_size": "3B"}
+        }
+        ds = make_llm(model_name="deepseek-ocr")
+        assert ds.keep_alive == "5m"
+        assert ds._cap_ollama_workers(8) == 1
+        ds._ensure_initialized()
+    assert "may exceed available RAM" in caplog.text
+
+    # Explicit OLLAMA_KEEP_ALIVE overrides the automatic low-RAM default
+    explicit = make_llm(
+        model_name="gemma4:e4b", ollama_config={"OLLAMA_KEEP_ALIVE": -1}
+    )
+    assert explicit.keep_alive == -1
+
+    # Remote Ollama server is not constrained by local PC RAM
+    remote = make_llm(
+        model_name="gemma4:e4b",
+        ollama_config={"OLLAMA_HOST": "http://192.168.1.50:11434"},
+    )
+    assert remote.keep_alive == -1
+    assert remote._cap_ollama_workers(8) == 8
+
+    # Custom pulled 11B Ollama model picks up parameter_size from a real ShowResponse
+    show_resp = ollama.ShowResponse(details={"parameter_size": "11B"}, model_info={})
+    with patch("vision_parse.llm.discover_ollama_vision_models") as mock_discover:
+        mock_discover.return_value = {"custom-vl:11b": "ollama"}
+        with patch("ollama.Client") as mock_client:
+            mock_client.return_value.show.return_value = show_resp
+            custom = make_llm(model_name="custom-vl:11b")
+            custom._ensure_initialized()
+            assert custom._ollama_param_size == "11B"
+            assert custom.keep_alive == "5m"
+            assert custom._cap_ollama_workers(6) == 1
+
+
+def test_indra_slots_respect_budget_and_cleanup_on_partial_failure(monkeypatch):
+    """Test that multi-reader Indra loading reuses the initial reader and cleans up on error."""
+    from types import SimpleNamespace
+
+    created = []
+    fail_on_third = {"enabled": False}
+
+    def fake_load(**kwargs):
+        if fail_on_third["enabled"] and len(created) == 2:
+            raise RuntimeError("oom loading worker")
+        pool = MagicMock()
+        reader = SimpleNamespace(ocr=SimpleNamespace(pool=pool))
+        created.append((reader, pool))
+        return reader
+
+    fake_indra = SimpleNamespace(__file__="/fake/indra_ocr/__init__.py", load=fake_load)
+    monkeypatch.setitem(sys.modules, "indra_ocr", fake_indra)
+    monkeypatch.setattr("vision_parse.llm._resolve_indra_model_dir", lambda *a: None)
+    monkeypatch.setattr(
+        "vision_parse.llm.get_available_memory_bytes", lambda: 16 * 1024**3
+    )
+
+    # 1-page init followed by 2-worker parallel call must only load 2 total readers (not 3)
+    llm = make_llm(model_name="indra-tiny")
+    llm._ensure_initialized()
+    assert len(created) == 1
+    slots = llm._get_indra_slots(2)
+    assert len(slots) == 2
+    assert len(created) == 2
+    llm.close()
+    assert all(pool.shutdown.call_count == 1 for _, pool in created)
+
+    # Partial failure during parallel worker creation must shut down newly created readers
+    created.clear()
+    fail_on_third["enabled"] = True
+    llm2 = make_llm(model_name="indra-tiny")
+    with pytest.raises(LLMError, match="oom loading worker"):
+        llm2._get_indra_slots(3)
+    # Worker #2 succeeded before worker #3 failed and must be shut down without leaking
+    assert created[1][1].shutdown.call_count == 1
+    llm2.close()

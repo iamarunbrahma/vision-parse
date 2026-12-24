@@ -1,20 +1,16 @@
-import pypdfium2 as pdfium  # pypdfium2 library for PDF processing
-from pathlib import Path
-from typing import Optional, List, Dict, Tuple, Union, Literal, Any
-from tqdm import tqdm
-import base64
-import io
-from pydantic import BaseModel
-import asyncio
-from .utils import get_default_num_workers, get_picture_boxes
-from .llm import LLM
-from concurrent.futures import Future
-from threading import Event, Lock, Thread
-import numpy as np
-import logging
-import warnings
+from __future__ import annotations
 
-_logger = logging.getLogger(__name__)
+import os
+from threading import Event, Lock
+
+from .llm import LLM
+from .utils import (
+    get_available_memory_bytes,
+    get_default_num_workers,
+    get_picture_boxes,
+)
+
+_LOGGER = None
 
 # A PDF can state any page size, and each pixel takes about 7 bytes while a page is drawn
 MAX_PAGE_PIXELS = 100_000_000
@@ -25,11 +21,57 @@ MAX_PAGE_SIDE = 30_000
 _PDFIUM_LOCK = Lock()
 
 
-class PDFPageConfig(BaseModel):
+def _get_logger():
+    global _LOGGER
+    if _LOGGER is None:
+        import logging
+
+        _LOGGER = logging.getLogger(__name__)
+    return _LOGGER
+
+
+class PDFPageConfig:
     """Configuration settings for PDF page conversion."""
 
-    dpi: int = 400  # Resolution for PDF to image conversion
-    include_annotations: bool = True  # Include PDF annotations and filled form fields
+    __slots__ = ("dpi", "include_annotations", "image_format")
+
+    def __init__(
+        self,
+        dpi: int = 400,
+        include_annotations: bool = True,
+        image_format: str = "png",
+    ):
+        dpi = int(dpi)
+        if dpi < 1:
+            raise ValueError("`dpi` must be 1 or more")
+        if image_format not in ("png", "jpeg"):
+            raise ValueError("`image_format` must be 'png' or 'jpeg'")
+        self.dpi = dpi
+        self.include_annotations = bool(include_annotations)
+        self.image_format = image_format
+
+    def model_dump(self) -> dict:
+        return {
+            "dpi": self.dpi,
+            "include_annotations": self.include_annotations,
+            "image_format": self.image_format,
+        }
+
+    def __repr__(self) -> str:
+        return (
+            f"PDFPageConfig(dpi={self.dpi!r}, "
+            f"include_annotations={self.include_annotations!r}, "
+            f"image_format={self.image_format!r})"
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, PDFPageConfig):
+            return NotImplemented
+        return (
+            self.dpi == other.dpi
+            and self.include_annotations == other.include_annotations
+            and self.image_format == other.image_format
+        )
 
 
 class UnsupportedFileError(Exception):
@@ -42,29 +84,29 @@ class VisionParserError(Exception):
     """Custom exception for handling Markdown Parser errors."""
 
     # Markdown of the pages before the one that failed
-    converted_pages: List[str] = []
+    converted_pages: list[str] = []
 
 
 class VisionParser:
-    """Convert PDF pages to base64-encoded images and then extract text from the images in markdown format."""
+    """Convert PDF pages to images and extract markdown text using Vision LLMs or local OCR."""
 
     def __init__(
         self,
-        page_config: Optional[PDFPageConfig] = None,
+        page_config: PDFPageConfig | None = None,
         model_name: str = "indra-tiny",
-        api_key: Optional[str] = None,
+        api_key: str | None = None,
         temperature: float = 0.7,
         top_p: float = 0.7,
-        ollama_config: Optional[Dict] = None,
-        openai_config: Optional[Dict] = None,
-        gemini_config: Optional[Dict] = None,
-        image_mode: Literal["url", "base64", None] = None,
-        custom_prompt: Optional[str] = None,
+        ollama_config: dict | None = None,
+        openai_config: dict | None = None,
+        gemini_config: dict | None = None,
+        image_mode: str | None = None,
+        custom_prompt: str | None = None,
         detailed_extraction: bool = False,
         extraction_complexity: bool = False,
         enable_concurrency: bool = False,
-        num_workers: Optional[int] = None,
-        **kwargs: Any,
+        num_workers: int | None = None,
+        **kwargs,
     ):
         """Initialize parser with PDFPageConfig and LLM configuration."""
         self.page_config = page_config or PDFPageConfig()
@@ -78,6 +120,8 @@ class VisionParser:
 
         if extraction_complexity:
             if not detailed_extraction:
+                import warnings
+
                 detailed_extraction = True
                 warnings.warn(
                     "`extraction_complexity` is deprecated, and was renamed to `detailed_extraction`.",
@@ -100,82 +144,220 @@ class VisionParser:
             image_mode=image_mode,
             detailed_extraction=detailed_extraction,
             custom_prompt=custom_prompt,
+            image_format=self.page_config.image_format,
             **kwargs,
         )
         if page_config is None and self.llm.provider in ("indra", "paddle"):
             # These are made for about 200 dpi, and are slower at the default
             self.page_config = PDFPageConfig(dpi=200)
 
-    def _draw_page(
-        self, pdf_document: pdfium.PdfDocument, page_number: int, stop: Event
-    ) -> Tuple[str, Optional[np.ndarray], Optional[List[Tuple[int, int, int, int]]]]:
-        """Draw a page as base64-encoded PNG, and as an array with its picture boxes for image_mode."""
+        self._render_sem_var = None
+        self._render_sem_lock = Lock()
+
+    def close(self, unload_model: bool = False) -> None:
+        """Release loaded models and close open HTTP connections."""
+        self.llm.close(unload_model=unload_model)
+
+    def unload(self) -> None:
+        """Unload local models (including Ollama models if active) and close connections."""
+        self.close(unload_model=True)
+
+    def __enter__(self) -> VisionParser:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def _compute_scale(self, page, page_number: int) -> float:
+        scale = self.page_config.dpi / 72
+        width, height = page.get_size()
+        max_pixels = MAX_PAGE_PIXELS
+        avail = get_available_memory_bytes()
+        if avail is not None and avail < 2 * 1024 * 1024 * 1024:
+            # Keep single-page bitmap + encoding headroom inside low-RAM machines/containers
+            max_pixels = min(max_pixels, max(4_000_000, avail // 25))
+        max_scale = min(
+            (max_pixels / max(width * height, 1)) ** 0.5,
+            MAX_PAGE_SIDE / max(width, height, 1),
+        )
+        if scale > max_scale:
+            scale = max_scale
+            _get_logger().warning(
+                "Page %d is too large for %d dpi, so it is drawn at %d dpi",
+                page_number + 1,
+                self.page_config.dpi,
+                scale * 72,
+            )
+        return scale
+
+    def _render_page_for_api(self, pdf_document, page_number: int, stop: Event):
+        """Render a PDF page under _PDFIUM_LOCK and detach pixel buffers quickly."""
         with _PDFIUM_LOCK:
             if stop.is_set():
                 raise VisionParserError("The conversion was interrupted")
             page = pdf_document.get_page(page_number)
             bitmap = None
             try:
-                scale = self.page_config.dpi / 72
-                width, height = page.get_size()
-                max_scale = min(
-                    (MAX_PAGE_PIXELS / max(width * height, 1)) ** 0.5,
-                    MAX_PAGE_SIDE / max(width, height, 1),
-                )
-                if scale > max_scale:
-                    scale = max_scale
-                    _logger.warning(
-                        "Page %d is too large for %d dpi, so it is drawn at %d dpi",
-                        page_number + 1,
-                        self.page_config.dpi,
-                        scale * 72,
-                    )
-
-                # Create high-quality image from PDF page using pypdfium2, which
-                # already applies the rotation stored in the page
+                scale = self._compute_scale(page, page_number)
+                # Render directly into RGB when image_mode is off to avoid BGR->RGB swizzle under the lock
+                rev = self.llm.image_mode is None
                 bitmap = page.render(
                     scale=scale,
-                    rev_byteorder=False,  # Keep BGR format for consistency
+                    rev_byteorder=rev,
                     draw_annots=self.page_config.include_annotations,
                     may_draw_forms=self.page_config.include_annotations,
                 )
 
-                # Convert bitmap to PIL Image and then to base64 PNG
-                buffer = io.BytesIO()
-                bitmap.to_pil().save(buffer, format="PNG")
-                base64_encoded = base64.b64encode(buffer.getvalue()).decode("utf-8")
+                if rev:
+                    raw = bitmap.to_numpy()
+                    # Fast 1ms memcpy for real PdfBitmap; fall back to to_pil() for mocked bitmaps
+                    if isinstance(getattr(raw, "ndim", None), int) and raw.ndim >= 2:
+                        return raw.copy(), None, None, False
+                    pil_image = bitmap.to_pil()
+                    if getattr(bitmap, "mode", None) in ("RGBA", "RGBX", "L"):
+                        pil_image = pil_image.copy()
+                    return pil_image, None, None, False
 
-                if self.llm.image_mode is None:
-                    return base64_encoded, None, None
+                import numpy as np
 
-                page_image = np.array(bitmap.to_numpy())
-                return base64_encoded, page_image, get_picture_boxes(page, bitmap)
+                raw = bitmap.to_numpy()
+                if isinstance(getattr(raw, "ndim", None), int) and raw.ndim >= 2:
+                    # Single 45 MB copy shared for encoding and picture cropping (no extra to_pil() copy)
+                    page_image = raw.copy()
+                    return page_image, page_image, get_picture_boxes(page, bitmap), True
+
+                pil_image = bitmap.to_pil()
+                if getattr(bitmap, "mode", None) in ("RGBA", "RGBX", "L"):
+                    pil_image = pil_image.copy()
+                page_image = np.array(raw, copy=True)
+                return pil_image, page_image, get_picture_boxes(page, bitmap), False
             finally:
-                # Clean up to free memory
                 if bitmap is not None:
                     bitmap.close()
                 page.close()
 
-    async def _convert_page(
-        self, pdf_document: pdfium.PdfDocument, page_number: int, stop: Event
-    ) -> str:
-        """Convert a single PDF page into base64-encoded PNG and extract markdown formatted text."""
-        try:
-            base64_encoded, page_image, picture_boxes = self._draw_page(
-                pdf_document, page_number, stop
-            )
-            return await self.llm.generate_markdown(
-                base64_encoded, page_image, page_number, picture_boxes
-            )
-        except Exception as e:
-            raise VisionParserError(
-                f"Failed to convert page {page_number + 1}: {str(e)}"
-            ) from e
+    def _encode_image(self, image_obj, is_bgr: bool = False) -> str:
+        """Encode a detached RGB/BGR array or PIL image outside _PDFIUM_LOCK without extra pixel copies."""
+        import base64
+        import io
 
-    async def _convert_document(self, pdf_path: Path, stop: Event) -> List[str]:
-        """Convert the pages one by one, or in batches of num_workers with concurrency enabled."""
-        batch_size = self.num_workers if self.enable_concurrency else 1
-        converted_pages = []
+        if isinstance(getattr(image_obj, "ndim", None), int):
+            from PIL import Image
+
+            if not image_obj.flags.c_contiguous:
+                import numpy as np
+
+                image_obj = np.ascontiguousarray(image_obj)
+            height, width = image_obj.shape[:2]
+            channels = image_obj.shape[2] if image_obj.ndim == 3 else 1
+            if channels == 4:
+                mode, raw_mode = "RGBA", ("BGRA" if is_bgr else "RGBA")
+            elif channels == 3:
+                mode, raw_mode = "RGB", ("BGR" if is_bgr else "RGB")
+            else:
+                mode, raw_mode = "L", "L"
+            pil_image = Image.frombuffer(
+                mode, (width, height), image_obj, "raw", raw_mode, 0, 1
+            )
+        else:
+            pil_image = image_obj
+
+        buffer = io.BytesIO()
+        try:
+            if self.page_config.image_format == "jpeg":
+                mode = getattr(pil_image, "mode", "RGB")
+                if isinstance(mode, str) and mode != "RGB":
+                    pil_image = pil_image.convert("RGB")
+                pil_image.save(buffer, format="JPEG", quality=92)
+            else:
+                pil_image.save(buffer, format="PNG", compress_level=1)
+            return base64.b64encode(buffer.getbuffer()).decode("ascii")
+        finally:
+            buffer.close()
+            del pil_image, image_obj
+
+    def _draw_page(self, pdf_document, page_number: int, stop: Event):
+        """Draw a page as a base64-encoded image, plus array and picture boxes for image_mode."""
+        image_obj, page_image, picture_boxes, is_bgr = self._render_page_for_api(
+            pdf_document, page_number, stop
+        )
+        base64_encoded = self._encode_image(image_obj, is_bgr=is_bgr)
+        return base64_encoded, page_image, picture_boxes
+
+    def _draw_page_prepared(self, pdf_document, page_number: int, stop: Event):
+        """Render, encode, and crop any pictures so the 45 MB full page array is freed before API I/O."""
+        image_obj, page_image, picture_boxes, is_bgr = self._render_page_for_api(
+            pdf_document, page_number, stop
+        )
+        base64_encoded = self._encode_image(image_obj, is_bgr=is_bgr)
+        del image_obj
+        prepared = self.llm._prepare_pictures(page_image, page_number, picture_boxes)
+        del page_image, picture_boxes
+        return base64_encoded, prepared
+
+    def _render_page_for_local(self, pdf_document, page_number: int, stop: Event):
+        """Render a page directly to a numpy array for Indra/Paddle (zero PNG/base64 round-trip)."""
+        import cv2
+        import numpy as np
+
+        with _PDFIUM_LOCK:
+            if stop.is_set():
+                raise VisionParserError("The conversion was interrupted")
+            page = pdf_document.get_page(page_number)
+            bitmap = None
+            try:
+                scale = self._compute_scale(page, page_number)
+                # Render BGR then convert with OpenCV so pixels match cv2.imdecode(..., IMREAD_GRAYSCALE)
+                bitmap = page.render(
+                    scale=scale,
+                    rev_byteorder=False,
+                    draw_annots=self.page_config.include_annotations,
+                    may_draw_forms=self.page_config.include_annotations,
+                )
+                color_array = np.array(bitmap.to_numpy(), copy=True)
+                picture_boxes = (
+                    get_picture_boxes(page, bitmap)
+                    if self.llm.image_mode is not None
+                    else None
+                )
+            finally:
+                if bitmap is not None:
+                    bitmap.close()
+                page.close()
+
+        if self.llm.provider == "indra":
+            code = (
+                cv2.COLOR_BGRA2GRAY if color_array.shape[2] == 4 else cv2.COLOR_BGR2GRAY
+            )
+            gray = cv2.cvtColor(color_array, code)
+            if self.llm.image_mode is None:
+                del color_array
+                return gray, None, None
+            return gray, color_array, picture_boxes
+
+        bgr = (
+            cv2.cvtColor(color_array, cv2.COLOR_BGRA2BGR)
+            if color_array.shape[2] == 4
+            else color_array
+        )
+        return (
+            bgr,
+            color_array if self.llm.image_mode is not None else None,
+            picture_boxes,
+        )
+
+    def _can_use_local_sync(self) -> bool:
+        """Use the direct zero-PNG synchronous path when local OCR isn't overridden."""
+        return (
+            self.llm.provider in ("indra", "paddle")
+            and "generate_markdown" not in self.llm.__dict__
+            and "_convert_page" not in self.__dict__
+        )
+
+    def _convert_document_local(self, pdf_path: str, stop: Event) -> list[str]:
+        """Direct synchronous conversion for Indra/Paddle with zero PNG/base64 or asyncio overhead."""
+        import pypdfium2 as pdfium
+        import tqdm as _tqdm
 
         with _PDFIUM_LOCK:
             pdf_document = pdfium.PdfDocument(pdf_path)
@@ -186,59 +368,417 @@ class VisionParser:
                     pdf_document.init_forms()
                 total_pages = len(pdf_document)
 
-            with tqdm(
-                total=total_pages,
-                desc="Converting pages in PDF file into markdown format",
-            ) as pbar:
-                for start in range(0, total_pages, batch_size):
-                    if stop.is_set():
-                        break
-                    batch = range(start, min(start + batch_size, total_pages))
-                    results = await asyncio.gather(
-                        *(
-                            self._convert_page(pdf_document, number, stop)
-                            for number in batch
-                        ),
-                        return_exceptions=True,
-                    )
-                    for page in results:
-                        if isinstance(page, BaseException):
-                            raise page
-                        converted_pages.append(page)
-                    pbar.update(len(batch))
+            if total_pages == 0:
+                return []
 
-            return converted_pages
-        except VisionParserError as e:
-            e.converted_pages = converted_pages
-            raise
+            workers = (
+                self.llm._cap_indra_workers(min(self.num_workers, total_pages))
+                if (
+                    self.llm.provider == "indra"
+                    and self.enable_concurrency
+                    and total_pages > 1
+                    and self.num_workers > 1
+                )
+                else 1
+            )
+            use_parallel_indra = workers > 1
+
+            if not use_parallel_indra:
+                self.llm._ensure_initialized()
+                converted_pages: list[str] = []
+                with _tqdm.tqdm(
+                    total=total_pages,
+                    desc="Converting pages in PDF file into markdown format",
+                ) as pbar:
+                    for page_number in range(total_pages):
+                        if stop.is_set():
+                            break
+                        try:
+                            model_img, page_image, picture_boxes = (
+                                self._render_page_for_local(
+                                    pdf_document, page_number, stop
+                                )
+                            )
+                            if self.llm.provider == "indra":
+                                raw_md = self.llm._indra_from_array(model_img)
+                            else:
+                                raw_md = self.llm._paddle_from_array(model_img)
+                            page_md = self.llm._postprocess_markdown(
+                                raw_md, page_image, page_number, picture_boxes
+                            )
+                            del model_img, page_image, picture_boxes
+                        except VisionParserError as e:
+                            e.converted_pages = converted_pages
+                            raise
+                        except Exception as e:
+                            err = VisionParserError(
+                                f"Failed to convert page {page_number + 1}: {str(e)}"
+                            )
+                            err.converted_pages = converted_pages
+                            raise err from e
+                        converted_pages.append(page_md)
+                        pbar.update(1)
+                return converted_pages
+
+            # Parallel pipelined Indra OCR: main thread renders 1 page ahead while workers run ONNX
+            from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+            from queue import Queue
+
+            slots = self.llm._get_indra_slots(workers)
+            slot_pool: Queue = Queue()
+            for slot in slots:
+                slot_pool.put(slot)
+
+            results: list[str | None] = [None] * total_pages
+            errors: dict[int, BaseException] = {}
+            # Keep only 1 extra rendered page queued so memory stays bounded on large PDFs
+            max_in_flight = len(slots) + 1
+
+            def ocr_page(
+                page_number: int, gray, page_image, picture_boxes
+            ) -> tuple[int, str]:
+                slot = slot_pool.get()
+                try:
+                    raw_md = self.llm._indra_from_array(gray, slot=slot)
+                    return page_number, self.llm._postprocess_markdown(
+                        raw_md, page_image, page_number, picture_boxes
+                    )
+                finally:
+                    del gray, page_image, picture_boxes
+                    slot_pool.put(slot)
+
+            in_flight: dict = {}
+            with ThreadPoolExecutor(max_workers=len(slots)) as pool:
+                with _tqdm.tqdm(
+                    total=total_pages,
+                    desc="Converting pages in PDF file into markdown format",
+                ) as pbar:
+                    try:
+                        for page_number in range(total_pages):
+                            if stop.is_set() or errors:
+                                break
+                            try:
+                                gray, page_image, picture_boxes = (
+                                    self._render_page_for_local(
+                                        pdf_document, page_number, stop
+                                    )
+                                )
+                            except Exception as e:
+                                err = VisionParserError(
+                                    f"Failed to convert page {page_number + 1}: {str(e)}"
+                                )
+                                err.__cause__ = e
+                                errors[page_number] = err
+                                stop.set()
+                                break
+
+                            fut = pool.submit(
+                                ocr_page, page_number, gray, page_image, picture_boxes
+                            )
+                            in_flight[fut] = page_number
+
+                            while len(in_flight) >= max_in_flight:
+                                done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+                                for completed in done:
+                                    pnum = in_flight.pop(completed)
+                                    try:
+                                        _, md = completed.result()
+                                        results[pnum] = md
+                                    except Exception as e:
+                                        err = VisionParserError(
+                                            f"Failed to convert page {pnum + 1}: {str(e)}"
+                                        )
+                                        err.__cause__ = e
+                                        errors[pnum] = err
+                                        stop.set()
+                                    pbar.update(1)
+                    finally:
+                        while in_flight:
+                            done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+                            for completed in done:
+                                pnum = in_flight.pop(completed)
+                                try:
+                                    _, md = completed.result()
+                                    results[pnum] = md
+                                except Exception as e:
+                                    if pnum not in errors:
+                                        err = VisionParserError(
+                                            f"Failed to convert page {pnum + 1}: {str(e)}"
+                                        )
+                                        err.__cause__ = e
+                                        errors[pnum] = err
+                                pbar.update(1)
+
+            if errors:
+                first_failed = min(errors)
+                err = errors[first_failed]
+                if isinstance(err, VisionParserError):
+                    err.converted_pages = [
+                        results[i]
+                        for i in range(first_failed)
+                        if results[i] is not None
+                    ]
+                raise err
+
+            return [r for r in results if r is not None]
         finally:
             with _PDFIUM_LOCK:
                 pdf_document.close()
 
-    def convert_pdf(self, pdf_path: Union[str, Path]) -> List[str]:
-        """Convert all pages in the given PDF file to markdown text."""
-        pdf_path = Path(pdf_path)
+    def _get_render_sem_var(self):
+        if self._render_sem_var is None:
+            with self._render_sem_lock:
+                if self._render_sem_var is None:
+                    from contextvars import ContextVar
 
-        if not pdf_path.exists() or not pdf_path.is_file():
+                    self._render_sem_var = ContextVar(
+                        f"vision_parse_render_sem_{id(self)}", default=None
+                    )
+        return self._render_sem_var
+
+    @staticmethod
+    def _max_render_concurrency(batch_size: int) -> int:
+        """Bound simultaneous uncompressed page bitmaps while keeping all HTTP calls concurrent."""
+        if batch_size <= 1:
+            return 1
+        avail = get_available_memory_bytes()
+        if avail is None:
+            return min(batch_size, 2)
+        if avail < 2 * 1024 * 1024 * 1024:
+            return 1
+        if avail < 6 * 1024 * 1024 * 1024:
+            return min(batch_size, 2)
+        return min(batch_size, 4)
+
+    async def _convert_page(self, pdf_document, page_number: int, stop: Event) -> str:
+        """Convert a single PDF page into an encoded image and extract markdown text."""
+        import asyncio
+
+        try:
+            render_sem = (
+                self._render_sem_var.get() if self._render_sem_var is not None else None
+            )
+            custom_generate = "generate_markdown" in self.llm.__dict__
+            if not custom_generate and self.llm.image_mode is not None:
+                if render_sem is not None:
+                    async with render_sem:
+                        base64_encoded, prepared = await asyncio.to_thread(
+                            self._draw_page_prepared, pdf_document, page_number, stop
+                        )
+                else:
+                    base64_encoded, prepared = await asyncio.to_thread(
+                        self._draw_page_prepared, pdf_document, page_number, stop
+                    )
+                markdown_content = await self.llm._generate_markdown_core(
+                    base64_encoded, page_number
+                )
+                return markdown_content + self.llm._finalize_prepared_pictures(
+                    prepared, page_number
+                )
+
+            if render_sem is not None:
+                async with render_sem:
+                    base64_encoded, page_image, picture_boxes = await asyncio.to_thread(
+                        self._draw_page, pdf_document, page_number, stop
+                    )
+            else:
+                base64_encoded, page_image, picture_boxes = await asyncio.to_thread(
+                    self._draw_page, pdf_document, page_number, stop
+                )
+            return await self.llm.generate_markdown(
+                base64_encoded, page_image, page_number, picture_boxes
+            )
+        except Exception as e:
+            raise VisionParserError(
+                f"Failed to convert page {page_number + 1}: {str(e)}"
+            ) from e
+
+    async def _convert_document(self, pdf_path, stop: Event) -> list[str]:
+        """Convert pages sequentially or via a sliding concurrency window sharing one HTTP client."""
+        import asyncio
+        import pypdfium2 as pdfium
+        import tqdm as _tqdm
+
+        batch_size = self.num_workers if self.enable_concurrency else 1
+        with _PDFIUM_LOCK:
+            pdf_document = pdfium.PdfDocument(pdf_path)
+        try:
+            with _PDFIUM_LOCK:
+                if self.page_config.include_annotations:
+                    # Without this, PDFium leaves out what was filled into a form
+                    pdf_document.init_forms()
+                total_pages = len(pdf_document)
+
+            if total_pages == 0:
+                return []
+
+            results: list[str | None] = [None] * total_pages
+            errors: dict[int, BaseException] = {}
+            first_error_page: int | None = None
+            async with self.llm.session():
+                if batch_size > 1 and self.llm.provider == "ollama":
+                    batch_size = self.llm._cap_ollama_workers(batch_size)
+                sem = asyncio.Semaphore(batch_size)
+                with _tqdm.tqdm(
+                    total=total_pages,
+                    desc="Converting pages in PDF file into markdown format",
+                ) as pbar:
+                    if batch_size == 1:
+                        converted_pages: list[str] = []
+                        try:
+                            for page_number in range(total_pages):
+                                if stop.is_set():
+                                    break
+                                page_md = await self._convert_page(
+                                    pdf_document, page_number, stop
+                                )
+                                converted_pages.append(page_md)
+                                pbar.update(1)
+                            return converted_pages
+                        except VisionParserError as e:
+                            e.converted_pages = converted_pages
+                            raise
+
+                    async def run_page(page_number: int) -> None:
+                        nonlocal first_error_page
+                        try:
+                            if stop.is_set() or (
+                                first_error_page is not None
+                                and page_number > first_error_page
+                            ):
+                                return
+                            results[page_number] = await self._convert_page(
+                                pdf_document, page_number, stop
+                            )
+                        except Exception as exc:
+                            errors[page_number] = exc
+                            if (
+                                first_error_page is None
+                                or page_number < first_error_page
+                            ):
+                                first_error_page = page_number
+                        finally:
+                            sem.release()
+                            pbar.update(1)
+
+                    render_sem = asyncio.Semaphore(
+                        self._max_render_concurrency(batch_size)
+                    )
+                    render_var = self._get_render_sem_var()
+                    render_token = render_var.set(render_sem)
+                    active_tasks = set()
+                    try:
+                        for page_number in range(total_pages):
+                            await sem.acquire()
+                            if stop.is_set() or first_error_page is not None:
+                                sem.release()
+                                break
+                            task = asyncio.create_task(run_page(page_number))
+                            active_tasks.add(task)
+                            task.add_done_callback(active_tasks.discard)
+
+                        if active_tasks:
+                            await asyncio.gather(*list(active_tasks))
+                    except BaseException:
+                        stop.set()
+                        pending = list(active_tasks)
+                        for task in pending:
+                            task.cancel()
+                        if pending:
+                            await asyncio.gather(*pending, return_exceptions=True)
+                        raise
+                    finally:
+                        render_var.reset(render_token)
+
+            if errors:
+                first_failed = min(errors)
+                err = errors[first_failed]
+                if isinstance(err, VisionParserError):
+                    err.converted_pages = [
+                        results[i]
+                        for i in range(first_failed)
+                        if results[i] is not None
+                    ]
+                raise err
+
+            return [r for r in results if r is not None]
+        finally:
+            with _PDFIUM_LOCK:
+                pdf_document.close()
+
+    def convert_pdf(self, pdf_path) -> list[str]:
+        """Convert all pages in the given PDF file to markdown text."""
+        path_str = os.fspath(pdf_path)
+
+        if not os.path.isfile(path_str):
             raise FileNotFoundError(f"PDF file not found: {pdf_path}")
 
-        if pdf_path.suffix.lower() != ".pdf":
+        if os.path.splitext(path_str)[1].lower() != ".pdf":
             raise UnsupportedFileError(f"File is not a PDF: {pdf_path}")
 
-        result = Future()
         stop = Event()
+
+        if self._can_use_local_sync():
+            try:
+                return self._convert_document_local(path_str, stop)
+            except KeyboardInterrupt:
+                stop.set()
+                with _PDFIUM_LOCK:
+                    raise
+            except VisionParserError:
+                raise
+            except Exception as e:
+                raise VisionParserError(
+                    f"Failed to convert PDF file into markdown content: {str(e)}"
+                ) from e
+            finally:
+                stop.set()
+
+        import asyncio
+
+        has_running_loop = False
+        try:
+            asyncio.get_running_loop()
+            has_running_loop = True
+        except RuntimeError:
+            has_running_loop = False
+
+        if not has_running_loop:
+            try:
+                return asyncio.run(self._convert_document(path_str, stop))
+            except KeyboardInterrupt:
+                # Leaving Python while PDFium draws a page crashes, so wait for that page
+                stop.set()
+                with _PDFIUM_LOCK:
+                    raise
+            except VisionParserError:
+                raise
+            except Exception as e:
+                raise VisionParserError(
+                    f"Failed to convert PDF file into markdown content: {str(e)}"
+                ) from e
+            finally:
+                stop.set()
+
+        from concurrent.futures import Future
+        from threading import Thread
+
+        result: Future = Future()
 
         def run() -> None:
             try:
-                result.set_result(asyncio.run(self._convert_document(pdf_path, stop)))
+                result.set_result(asyncio.run(self._convert_document(path_str, stop)))
             except BaseException as e:
                 result.set_exception(e)
 
-        # A new thread has its own event loop; notebooks and web apps already run one here
-        Thread(target=run, daemon=True).start()
+        # Notebooks and web apps already run an event loop on this thread
+        worker = Thread(target=run, daemon=True)
+        worker.start()
+        interrupted = False
         try:
             return result.result()
         except KeyboardInterrupt:
+            interrupted = True
             # Leaving Python while PDFium draws a page crashes, so wait for that page
             stop.set()
             with _PDFIUM_LOCK:
@@ -250,5 +790,6 @@ class VisionParser:
                 f"Failed to convert PDF file into markdown content: {str(e)}"
             ) from e
         finally:
-            # After an interrupt, the thread stops at the end of the current batch
             stop.set()
+            if not interrupted:
+                worker.join()

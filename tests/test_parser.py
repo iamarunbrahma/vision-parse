@@ -442,3 +442,261 @@ def test_default_model(monkeypatch):
     assert parser.llm.model_name == "indra-tiny"
     assert parser.page_config.dpi == 200
     assert VisionParser(page_config=PDFPageConfig(dpi=300)).page_config.dpi == 300
+
+
+def test_lazy_import_and_init_avoid_heavy_modules():
+    """Test that importing vision_parse and creating VisionParser() stay lightweight."""
+    import subprocess
+
+    code = (
+        "import sys, vision_parse\n"
+        "from vision_parse import VisionParser, PDFPageConfig\n"
+        "assert 'vision_parse' in sys.modules\n"
+        "assert vision_parse.__version__\n"
+        "p = VisionParser(model_name='mistral-ocr-latest', api_key='x')\n"
+        "heavy = ['cv2','numpy','pypdfium2','httpx','pydantic','jinja2','tqdm','PIL','onnxruntime','huggingface_hub']\n"
+        "loaded = [m for m in heavy if m in sys.modules]\n"
+        "assert loaded == [], f'unexpectedly loaded: {loaded}'\n"
+        "p.close()\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_shared_async_client_reused_across_pages(four_pages, mock_ollama_client):
+    """Test that convert_pdf creates one async client per document instead of one per page."""
+    parser = VisionParser(
+        page_config=PDFPageConfig(dpi=36),
+        model_name=QWEN,
+        enable_concurrency=True,
+        num_workers=4,
+    )
+    pages = parser.convert_pdf(four_pages)
+    assert len(pages) == 4
+    assert mock_ollama_client.call_count == 1
+    assert mock_ollama_client.return_value.chat.call_count == 4
+
+
+def test_jpeg_image_format_config_and_encoding(tmp_path):
+    """Test optional JPEG page encoding and config validation."""
+    with pytest.raises(ValueError, match="image_format"):
+        PDFPageConfig(image_format="bmp")
+    with pytest.raises(ValueError, match="dpi"):
+        PDFPageConfig(dpi=0)
+
+    cfg = PDFPageConfig(dpi=72, image_format="jpeg")
+    assert cfg.model_dump() == {
+        "dpi": 72,
+        "include_annotations": True,
+        "image_format": "jpeg",
+    }
+
+    pdf = pdfium.PdfDocument.new()
+    pdf.new_page(200, 200)
+    pdf.save(tmp_path / "one.pdf")
+
+    formats = []
+
+    async def record_format(base64_encoded, *args):
+        img = Image.open(io.BytesIO(base64.b64decode(base64_encoded)))
+        formats.append(img.format)
+        return "ok"
+
+    parser = VisionParser(page_config=cfg, model_name=QWEN)
+    parser.llm.generate_markdown = record_format
+    assert parser.convert_pdf(tmp_path / "one.pdf") == ["ok"]
+    assert formats == ["JPEG"]
+
+
+@pytest.mark.parametrize("enable_concurrency", [False, True])
+def test_indra_direct_sync_path_and_context_manager(
+    four_pages, monkeypatch, enable_concurrency
+):
+    """Test direct grayscale Indra path, concurrency, error preservation, and context manager."""
+    indra = MagicMock()
+    calls = []
+
+    def fake_ocr(image):
+        calls.append(image.ndim)
+        return MagicMock(markdown=f"Page {len(calls)}")
+
+    indra.load.return_value.ocr.side_effect = fake_ocr
+    monkeypatch.setitem(sys.modules, "indra_ocr", indra)
+
+    with VisionParser(
+        page_config=PDFPageConfig(dpi=36),
+        model_name="indra-tiny",
+        enable_concurrency=enable_concurrency,
+        num_workers=4,
+    ) as parser:
+        indra.load.assert_not_called()
+        pages = parser.convert_pdf(four_pages)
+        assert len(pages) == 4
+        assert all(ndim == 2 for ndim in calls)
+        assert parser.llm._indra_reader is not None
+
+    assert parser.llm._indra_reader is None
+    assert parser.llm._initialized is False
+
+
+@pytest.mark.parametrize("enable_concurrency", [False, True])
+def test_indra_failed_page_keeps_previous_pages(
+    four_pages, monkeypatch, enable_concurrency
+):
+    """Test that direct local Indra path preserves converted_pages on failure."""
+    indra = MagicMock()
+    counter = {"n": 0}
+
+    def fail_on_third(image):
+        counter["n"] += 1
+        if counter["n"] == 3:
+            raise RuntimeError("boom")
+        return MagicMock(markdown=f"OK {counter['n']}")
+
+    indra.load.return_value.ocr.side_effect = fail_on_third
+    monkeypatch.setitem(sys.modules, "indra_ocr", indra)
+
+    parser = VisionParser(
+        page_config=PDFPageConfig(dpi=36),
+        model_name="indra-tiny",
+        enable_concurrency=enable_concurrency,
+        num_workers=2,
+    )
+    with pytest.raises(VisionParserError) as exc_info:
+        parser.convert_pdf(four_pages)
+    assert "boom" in str(exc_info.value)
+    assert len(exc_info.value.converted_pages) <= 2
+
+
+def test_low_ram_caps_workers_render_concurrency_and_page_pixels(monkeypatch):
+    """Test that low available memory automatically bounds Indra workers, render buffers, and page size."""
+    from vision_parse import llm as llm_mod, parser as parser_mod, utils as utils_mod
+
+    monkeypatch.setitem(sys.modules, "indra_ocr", MagicMock())
+
+    # Simulate a 1 GB RAM machine / container
+    one_gb = 1024 * 1024 * 1024
+    monkeypatch.setattr(utils_mod, "get_available_memory_bytes", lambda: one_gb)
+    monkeypatch.setattr(llm_mod, "get_available_memory_bytes", lambda: one_gb)
+    monkeypatch.setattr(parser_mod, "get_available_memory_bytes", lambda: one_gb)
+    monkeypatch.setattr(utils_mod, "_DEFAULT_NUM_WORKERS", None)
+
+    assert utils_mod.get_default_num_workers() <= 2
+    assert VisionParser._max_render_concurrency(8) == 1
+
+    tiny_parser = VisionParser(
+        model_name="indra-tiny", enable_concurrency=True, num_workers=8
+    )
+    assert tiny_parser.llm._cap_indra_workers(8) == 1
+
+    # On a 2 GB machine, indra-tiny allows parallel workers while indra-ocr still stays at 1
+    two_gb = 2 * one_gb
+    monkeypatch.setattr(llm_mod, "get_available_memory_bytes", lambda: two_gb)
+    assert tiny_parser.llm._cap_indra_workers(8) == 3
+
+    full_parser = VisionParser(
+        model_name="indra-ocr", enable_concurrency=True, num_workers=8
+    )
+    assert full_parser.llm._cap_indra_workers(8) == 1
+
+    # Verify OrtOCR's internal ThreadPoolExecutor is shut down cleanly on close()
+    fake_pool = MagicMock()
+    tiny_parser.llm._indra_reader = MagicMock(ocr=MagicMock(pool=fake_pool))
+    tiny_parser.close()
+    fake_pool.shutdown.assert_called_once_with(wait=True)
+
+
+def test_url_image_mode_leaves_no_orphan_files_on_api_error(tmp_path, monkeypatch):
+    """Test that cropping early for low RAM does not write PNG files if the API call fails."""
+    monkeypatch.chdir(tmp_path)
+    pdf = pdfium.PdfDocument.new()
+    page = pdf.new_page(612, 792)
+    picture = pdfium.PdfImage.new(pdf)
+    picture.set_bitmap(
+        pdfium.PdfBitmap.from_pil(Image.effect_noise((200, 100), 60).convert("RGB"))
+    )
+    picture.set_matrix(pdfium.PdfMatrix().scale(200, 100).translate(60, 500))
+    page.insert_obj(picture)
+    page.gen_content()
+    pdf.save("pic.pdf")
+
+    parser = VisionParser(
+        model_name="mistral-ocr-latest",
+        api_key="test-key",
+        image_mode="url",
+        page_config=PDFPageConfig(dpi=72),
+    )
+
+    async def fail_api(b64):
+        raise RuntimeError("api down")
+
+    parser.llm._mistral = fail_api
+    with pytest.raises(VisionParserError, match="api down"):
+        parser.convert_pdf("pic.pdf")
+
+    assert list(tmp_path.glob("image_*.png")) == []
+
+
+def test_available_memory_detection_and_cgroup_stat_parsing(tmp_path):
+    """Test real host RAM detection (including macOS) and Linux cgroup reclaimable cache parsing."""
+    from vision_parse.utils import (
+        _read_cgroup_reclaimable_bytes,
+        get_available_memory_bytes,
+    )
+
+    mem = get_available_memory_bytes()
+    assert isinstance(mem, int) and mem > 128 * 1024 * 1024
+
+    stat_v2 = tmp_path / "memory.stat"
+    stat_v2.write_text("anon 1048576\ninactive_file 536870912\n")
+    assert _read_cgroup_reclaimable_bytes(str(stat_v2), ("inactive_file",)) == 536870912
+
+    stat_v1 = tmp_path / "memory_v1.stat"
+    stat_v1.write_text("cache 268435456\ntotal_inactive_file 134217728\n")
+    assert (
+        _read_cgroup_reclaimable_bytes(str(stat_v1), ("total_inactive_file", "cache"))
+        == 134217728
+    )
+
+
+def test_shared_parallel_indra_parser_never_races_same_reader(four_pages, monkeypatch):
+    """Test that concurrent threads sharing a parallel Indra parser serialize access per reader."""
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    class NonThreadSafeReader:
+        def __init__(self):
+            self._busy = False
+            self._guard = threading.Lock()
+            self.ocr_obj = SimpleNamespace(pool=None)
+
+        def ocr(self, image):
+            with self._guard:
+                assert not self._busy, "concurrent ocr() call on the same Indra reader!"
+                self._busy = True
+            try:
+                time.sleep(0.01)
+                return SimpleNamespace(markdown="ok")
+            finally:
+                with self._guard:
+                    self._busy = False
+
+    fake_indra = SimpleNamespace(
+        __file__="/fake/indra_ocr/__init__.py",
+        load=lambda **kwargs: NonThreadSafeReader(),
+    )
+    monkeypatch.setitem(sys.modules, "indra_ocr", fake_indra)
+    monkeypatch.setattr("vision_parse.llm._resolve_indra_model_dir", lambda *a: None)
+    monkeypatch.setattr(
+        "vision_parse.llm.get_available_memory_bytes", lambda: 16 * 1024**3
+    )
+
+    with VisionParser(
+        page_config=PDFPageConfig(dpi=36),
+        model_name="indra-tiny",
+        enable_concurrency=True,
+        num_workers=2,
+    ) as parser:
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(parser.convert_pdf, [four_pages] * 6))
+        assert results == [["ok"] * 4] * 6
