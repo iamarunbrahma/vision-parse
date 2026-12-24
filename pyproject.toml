@@ -32,15 +32,16 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
+    # The upper limits keep out major versions that were not tested yet
     "httpx>=0.27.0",
     # Left out where onnxruntime, which it needs, has no version yet
-    "indra-ocr>=1.3.1; python_version >= '3.10' and python_version < '3.15' and (python_version < '3.14' or sys_platform != 'darwin' or platform_machine == 'arm64')",
+    "indra-ocr>=1.3.1,<2; python_version >= '3.10' and python_version < '3.15' and (python_version < '3.14' or sys_platform != 'darwin' or platform_machine == 'arm64')",
     "jinja2>=3.0.0",
     "numpy>=2.0.0",
-    "ollama>=0.5.0",
-    "opencv-python-headless>=4.10.0.84",
-    "pydantic>=2.0.0",
-    "pypdfium2>=4.30.0",
+    "ollama>=0.5.0,<1",
+    "opencv-python-headless>=4.10.0.84,<6",
+    "pydantic>=2.0.0,<3",
+    "pypdfium2>=4.30.0,<6",
     "Pillow>=10.4.0",
     "tenacity>=9.0.0",
     "tqdm>=4.65.0",
@@ -61,20 +62,20 @@ dev = [
     "twine>=6.0.1",
 ]
 gemini = [
-    "google-genai>=1.0.0",
+    "google-genai>=1.0.0,<4",
 ]
 openai = [
-    "openai>=1.59.8",
+    "openai>=1.59.8,<4",
 ]
 paddle = [
     "onnxruntime>=1.19.0",
     # PaddleOCR needs this version of opencv-contrib-python, which shares its files with this one
     "opencv-python-headless==4.10.0.84",
-    "paddleocr[doc-parser]>=3.8.0",
+    "paddleocr[doc-parser]>=3.8.0,<4",
 ]
 all = [
-    "google-genai>=1.0.0",
-    "openai>=1.59.8",
+    "google-genai>=1.0.0,<4",
+    "openai>=1.59.8,<4",
 ]
 
 [tool.hatch.build.targets.wheel]
