@@ -1,7 +1,18 @@
 import pytest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 import pypdfium2 as pdfium  # pypdfium2 library for PDF handling
 from vision_parse.parser import PDFPageConfig, VisionParser
+
+
+# Fixture keeping the tests from downloading a model into the local Ollama
+@pytest.fixture(autouse=True)
+def mock_ollama_client():
+    with patch("ollama.Client"), patch("ollama.AsyncClient") as mock_client:
+        mock_client.return_value.chat = AsyncMock(
+            return_value={"message": {"content": "# Test Header\n\nTest content"}}
+        )
+        yield mock_client
 
 
 # Fixture providing the path to the test PDF file
@@ -15,9 +26,7 @@ def pdf_path():
 def page_config():
     return PDFPageConfig(
         dpi=400,  # High DPI for better image quality
-        color_space="RGB",  # Standard color space for vision models
         include_annotations=True,  # Include PDF annotations in output
-        preserve_transparency=False,  # Flatten transparency for consistent rendering
     )
 
 
@@ -25,7 +34,7 @@ def page_config():
 @pytest.fixture
 def markdown_parser(page_config):
     return VisionParser(
-        model_name="llama3.2-vision:11b",
+        model_name="qwen3.5:2b-q4_K_M",
         temperature=0.7,
         top_p=0.7,
         page_config=page_config,

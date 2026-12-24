@@ -27,7 +27,7 @@ class ModelDetector:
         try:
             models = self._client.list()
             for model in models.get("models", []):
-                model_name = model.get("name")
+                model_name = model.get("model")
                 if model_name and self.is_vision_capable(model_name):
                     vision_models.add(model_name)
         except Exception as e:

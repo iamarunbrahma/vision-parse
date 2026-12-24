@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import Optional, Union, List
 import gc
 import os
+import tempfile
 import pyperclip
 import streamlit as st
 from dotenv import load_dotenv
@@ -101,14 +102,14 @@ def process_pdf(pdf_file) -> Optional[Union[str, List[str]]]:
         st.error(f"File size exceeds the limit of {MAX_FILE_SIZE_MB}MB")
         return None
 
-    temp_path = Path(f"temp_{os.getpid()}.pdf")
+    # Save uploaded file temporarily, under a name no other visitor uses
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as temp_file:
+        temp_file.write(pdf_file.getvalue())
+    temp_path = Path(temp_file.name)
     try:
-        # Save uploaded file temporarily
-        temp_path.write_bytes(pdf_file.getvalue())
-
         # Process the PDF using Vision Parse
         vision_parser = VisionParser(
-            model_name="gpt-4o-mini",
+            model_name="gpt-6-luna",
             api_key=os.getenv("OPENAI_API_KEY"),
             temperature=0.7,
             top_p=0.4,
@@ -122,12 +123,11 @@ def process_pdf(pdf_file) -> Optional[Union[str, List[str]]]:
         return None
     finally:
         # Clean up temporary file
-        if temp_path.exists():
-            temp_path.unlink()
+        temp_path.unlink()
 
 
 def clear_output() -> None:
-    """Clear all session state and temporary files."""
+    """Clear all session state."""
     # Reset session state
     st.session_state.results = None
     st.session_state.file_processed = False
@@ -136,11 +136,6 @@ def clear_output() -> None:
     # Remove file uploader from session state
     if "file_uploader" in st.session_state:
         del st.session_state["file_uploader"]
-
-    # Clean up temporary files
-    for temp_file in Path(".").glob("temp_*.pdf"):
-        if temp_file.exists():
-            temp_file.unlink()
 
     gc.collect()
 
@@ -153,12 +148,9 @@ def copy_to_clipboard() -> None:
 
 
 def format_results(results: Union[str, List[str]]) -> str:
-    """Format the results by combining pages and removing page numbers."""
+    """Format the results by combining pages."""
     if isinstance(results, list):
-        return "\n\n".join(
-            content.replace("Page " + str(i + 1), "").strip()
-            for i, content in enumerate(results)
-        )
+        return "\n\n".join(content.strip() for content in results)
     return results
 
 

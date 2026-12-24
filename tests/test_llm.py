@@ -2,7 +2,41 @@ import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 import json
 import base64
+import sys
+import cv2
+import httpx
+import numpy as np
+from google.genai import types
+from vision_parse.constants import SUPPORTED_MODELS
 from vision_parse.llm import LLM, UnsupportedModelError, LLMError
+
+ANALYSIS = {
+    "text_detected": "Yes",
+    "tables_detected": "No",
+    "images_detected": "No",
+    "latex_equations_detected": "No",
+    "extracted_text": "Test content",
+    "confidence_score_text": 0.9,
+}
+
+
+def make_llm(**options):
+    defaults = dict(
+        model_name="qwen3.5:2b-q4_K_M",
+        temperature=0.7,
+        top_p=0.7,
+        api_key=None,
+        ollama_config=None,
+        openai_config=None,
+        gemini_config=None,
+        image_mode=None,
+        custom_prompt=None,
+        detailed_extraction=False,
+        enable_concurrency=False,
+        device=None,
+        num_workers=1,
+    )
+    return LLM(**{**defaults, **options})
 
 
 @pytest.fixture
@@ -97,7 +131,7 @@ async def test_ollama_generate_markdown(
     mock_client.chat = mock_chat
 
     llm = LLM(
-        model_name="llama3.2-vision:11b",
+        model_name="qwen3.5:2b-q4_K_M",
         temperature=0.7,
         top_p=0.7,
         api_key=None,
@@ -211,10 +245,8 @@ async def test_azure_openai_generate_markdown(
     mock_create.choices = [
         AsyncMock(message=AsyncMock(content="# Test Header\n\nTest content"))
     ]
-    # Set up side effects to return mock_parse first, then mock_create
-    mock_client.chat.completions.create = AsyncMock(
-        side_effect=[mock_parse, mock_create]
-    )
+    mock_client.beta.chat.completions.parse = AsyncMock(return_value=mock_parse)
+    mock_client.chat.completions.create = AsyncMock(return_value=mock_create)
 
     llm = LLM(
         model_name="gpt-4o",
@@ -240,6 +272,7 @@ async def test_azure_openai_generate_markdown(
 
     assert isinstance(result, str)
     assert "Test content" in result
+    assert mock_client.beta.chat.completions.parse.called
     assert mock_client.chat.completions.create.called
 
 
@@ -270,13 +303,13 @@ async def test_gemini_generate_markdown(
         side_effect=[mock_response1, mock_response2]
     )
     mock_client_instance = MagicMock()
-    mock_client_instance.aio = MagicMock()
+    mock_client_instance.aio = AsyncMock()
     mock_client_instance.aio.models = mock_async_models
 
     MockGenaiClient.return_value = mock_client_instance
 
     llm = LLM(
-        model_name="gemini-2.5-pro",
+        model_name="gemini-3.5-flash-lite",
         api_key="test-key",
         temperature=0.7,
         top_p=0.7,
@@ -340,7 +373,7 @@ async def test_ollama_base64_image_mode(
     mock_pixmap.n = 3
 
     llm = LLM(
-        model_name="llama3.2-vision:11b",
+        model_name="qwen3.5:2b-q4_K_M",
         temperature=0.7,
         top_p=0.7,
         api_key=None,
@@ -374,7 +407,7 @@ async def test_ollama_llm_error(mock_async_client, sample_base64_image, mock_pix
     mock_client.chat.side_effect = Exception("Ollama processing failed")
 
     llm = LLM(
-        model_name="llama3.2-vision:11b",
+        model_name="qwen3.5:2b-q4_K_M",
         temperature=0.7,
         top_p=0.7,
         api_key=None,
@@ -389,8 +422,214 @@ async def test_ollama_llm_error(mock_async_client, sample_base64_image, mock_pix
         num_workers=1,
     )
 
-    with pytest.raises(LLMError) as exc_info:
-        await llm.generate_markdown(sample_base64_image, mock_pixmap, 0)
+    with patch.object(LLM._ollama.retry, "sleep", AsyncMock()):
+        with pytest.raises(LLMError) as exc_info:
+            await llm.generate_markdown(sample_base64_image, mock_pixmap, 0)
     assert "Ollama Model processing failed" in str(exc_info.value)
     # Retries and fallback can cause multiple chat attempts; ensure at least one occurred
     assert mock_client.chat.call_count >= 1
+
+
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        ("```markdown\n# Title\n\nText\n```", "# Title\n\nText"),
+        ("```\n# Title\n```", "# Title"),
+        ("Here it is:\n```markdown\n# Title\n```", "Here it is:\n# Title"),
+        # Code blocks that belong to the page stay as they are
+        (
+            "Run:\n```python\na()\n```\nthen\n```bash\nb\n```",
+            "Run:\n```python\na()\n```\nthen\n```bash\nb\n```",
+        ),
+        ("```markdown\nRun:\n```\na()\n```\n```", "Run:\n```\na()\n```"),
+    ],
+)
+def test_strip_code_fence(answer, expected):
+    assert LLM._strip_code_fence(answer) == expected
+
+
+def test_widen_table_headers():
+    """Test that a header narrower than the rows below it does not hide their cells."""
+    table = "| Item | 2025 |\n|---|---|\n| Food | 1 | 2 |\n| Fuel | 3 | 4 |"
+    wide = "| Item | 2025 |  |\n|---|---|---|\n| Food | 1 | 2 |\n| Fuel | 3 | 4 |"
+    text = "Before | after\n\n{}\n\n| a \\| b |\n|---|\n| c |"
+    assert LLM._widen_table_headers(text.format(table)) == text.format(wide)
+
+
+@pytest.mark.asyncio
+async def test_detailed_extraction_stays_on_after_a_bad_page(mock_ollama_client):
+    """Test that one page with a broken analysis does not switch it off for the next."""
+    chat = mock_ollama_client.return_value.chat
+    llm = make_llm(detailed_extraction=True)
+
+    chat.return_value = {"message": {"content": "not JSON"}}
+    assert await llm.generate_markdown("", None, 0) == "not JSON"
+
+    chat.return_value = {"message": {"content": json.dumps(ANALYSIS)}}
+    assert await llm.generate_markdown("", None, 1) == "Test content"
+
+
+@pytest.mark.asyncio
+async def test_custom_prompt_in_detailed_extraction(mock_ollama_client):
+    """Test that the custom prompt reaches the model, exactly as written."""
+    chat = mock_ollama_client.return_value.chat
+    chat.side_effect = [
+        {"message": {"content": json.dumps(ANALYSIS)}},
+        {"message": {"content": "Answer"}},
+    ]
+    llm = make_llm(detailed_extraction=True, custom_prompt='Keep "R&D" <br>')
+
+    assert await llm.generate_markdown("", None, 0) == "Answer"
+    assert 'Keep "R&D" <br>' in chat.call_args.kwargs["messages"][0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_cut_answer_logs_a_warning(mock_ollama_client, caplog):
+    chat = mock_ollama_client.return_value.chat
+    chat.return_value = {"message": {"content": "Half a"}, "done_reason": "length"}
+
+    assert await make_llm().generate_markdown("", None, 0) == "Half a"
+    assert "incomplete" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_ollama_options(mock_ollama_client):
+    """Test the settings sent to Ollama, which refuses a number of seconds as text."""
+    chat = mock_ollama_client.return_value.chat
+    await make_llm(ollama_config={"OLLAMA_KEEP_ALIVE": "300"})._ollama("", "")
+    assert chat.call_args.kwargs["keep_alive"] == 300
+    assert chat.call_args.kwargs["options"]["num_ctx"] == 8192
+
+    await make_llm(num_ctx=16384)._ollama("", "")
+    assert chat.call_args.kwargs["options"]["num_ctx"] == 16384
+
+
+@patch("vision_parse.llm.discover_ollama_vision_models")
+def test_pulled_model_is_found_on_the_configured_host(mock_discover):
+    mock_discover.return_value = {"minicpm-v:latest": "ollama"}
+    host = "http://192.168.1.5:11434"
+    llm = make_llm(model_name="minicpm-v", ollama_config={"OLLAMA_HOST": host})
+    assert llm.provider == "ollama"
+    mock_discover.assert_called_once_with(host)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_name, prompt",
+    [
+        ("deepseek-ocr", "Free OCR."),
+        ("deepseek-ocr:latest", "Free OCR."),
+        ("glm-ocr", "Text Recognition:"),
+        ("glm-ocr:latest", "Text Recognition:"),
+    ],
+)
+async def test_ocr_only_model_gets_its_own_prompt(
+    mock_ollama_client, monkeypatch, model_name, prompt
+):
+    monkeypatch.setitem(SUPPORTED_MODELS, model_name, "ollama")
+    chat = mock_ollama_client.return_value.chat
+    answer = "<|md_start|>\n# Title\n<|md_end|>\nIf \\(a\\) then\n\\[b\\]"
+    chat.return_value = {"message": {"content": answer}}
+    llm = make_llm(model_name=model_name, detailed_extraction=True)
+
+    assert await llm.generate_markdown("", None, 0) == "# Title\nIf $a$ then\n$$b$$"
+    chat.assert_called_once()
+    assert chat.call_args.kwargs["messages"][0]["content"] == prompt
+
+
+@pytest.mark.asyncio
+@patch("httpx.AsyncClient.post")
+async def test_mistral_generate_markdown(mock_post):
+    """Test that Mistral OCR is called once and its empty picture links are removed."""
+    text = "# Title\n\n![img-0.jpeg](img-0.jpeg)\n\nText"
+    mock_post.return_value = httpx.Response(200, json={"pages": [{"markdown": text}]})
+    llm = make_llm(
+        model_name="mistral-ocr-latest", api_key="test-key", detailed_extraction=True
+    )
+
+    assert await llm.generate_markdown("cGFnZQ==", None, 0) == "# Title\n\nText"
+    mock_post.assert_called_once()
+    assert mock_post.call_args.kwargs["json"] == {
+        "model": "mistral-ocr-latest",
+        "document": {
+            "type": "image_url",
+            "image_url": "data:image/png;base64,cGFnZQ==",
+        },
+    }
+
+
+def test_mistral_without_a_key(monkeypatch):
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    with pytest.raises(LLMError, match="MISTRAL_API_KEY"):
+        make_llm(model_name="mistral-ocr-latest")
+
+
+@pytest.mark.asyncio
+@patch("google.genai.Client")
+async def test_gemini_empty_page(mock_client):
+    """Test that an empty page is not an error, but a blocked one is."""
+    client = mock_client.return_value
+    client.aio = AsyncMock()
+    llm = make_llm(model_name="gemini-3.5-flash-lite", api_key="test-key")
+
+    def answer(reason):
+        return types.GenerateContentResponse(
+            candidates=[types.Candidate(finish_reason=reason)]
+        )
+
+    client.aio.models.generate_content.return_value = answer("STOP")
+    assert await llm.generate_markdown("", None, 0) == ""
+
+    client.aio.models.generate_content.return_value = answer("RECITATION")
+    with patch.object(LLM._gemini.retry, "sleep", AsyncMock()):
+        with pytest.raises(LLMError, match="RECITATION"):
+            await llm.generate_markdown("", None, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_name, variant", [("indra-tiny", "tiny"), ("indra-ocr", "default")]
+)
+async def test_indra_generate_markdown(monkeypatch, caplog, model_name, variant):
+    """Test that Indra gets the page as a grey picture, and its own settings."""
+    indra = MagicMock()
+    indra.load.return_value.ocr.return_value.markdown = "# Title"
+    monkeypatch.setitem(sys.modules, "indra_ocr", indra)
+    llm = make_llm(model_name=model_name, detailed_extraction=True, threads=2)
+    assert "ignores `custom_prompt` and `detailed_extraction`" in caplog.text
+    page = cv2.imencode(".png", np.full((20, 10, 3), 255, np.uint8))[1]
+
+    result = await llm.generate_markdown(base64.b64encode(page).decode(), None, 0)
+    assert result == "# Title"
+    indra.load.assert_called_once_with(variant=variant, threads=2)
+    (image,) = indra.load.return_value.ocr.call_args.args
+    assert image.shape == (20, 10)
+
+
+def test_printed_bullets_become_lists():
+    text = "1. Uses\n◦ Drug discovery\n• IBM\n•D-Wave\n•\n5 • 6"
+    assert LLM._mark_bullets(text) == (
+        "1. Uses\n   - Drug discovery\n- IBM\n- D-Wave\n•\n5 • 6"
+    )
+    # A masked card number
+    assert LLM._mark_bullets("•••• 1234\n• • •") == "•••• 1234\n• • •"
+
+
+def test_several_markdown_blocks_lose_their_fences():
+    text = "```markdown\n# A\n```\n\n```markdown\n| b |\n```"
+    assert LLM._strip_code_fence(text) == "# A\n\n| b |"
+    text = "```markdown\n# A\n```\n\n```python\nx=1\n```"
+    assert LLM._strip_code_fence(text) == "# A\n\n```python\nx=1\n```"
+
+
+def test_indra_warns_about_settings_for_other_models(monkeypatch, caplog):
+    """Test that callers who relied on the old Ollama default are told about it."""
+    monkeypatch.setitem(sys.modules, "indra_ocr", MagicMock())
+    make_llm(model_name="indra-tiny", ollama_config={"OLLAMA_KEEP_ALIVE": 0})
+    assert "Set `model_name`" in caplog.text
+
+
+def test_indra_not_installed(monkeypatch):
+    monkeypatch.setitem(sys.modules, "indra_ocr", None)
+    with pytest.raises(ImportError, match="pip install indra-ocr"):
+        make_llm(model_name="indra-tiny")

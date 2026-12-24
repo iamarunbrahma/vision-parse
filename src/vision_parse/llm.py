@@ -1,14 +1,22 @@
-from typing import Literal, Dict, Any, Union
+from typing import Literal, Dict, Any, List, Tuple, Union
 from pydantic import BaseModel
 from jinja2 import Template
+import cv2
+import httpx
 import re
-import pypdfium2 as pdfium
+import numpy as np
 import os
 import base64
+from functools import partial
+from threading import Lock
 from tqdm import tqdm
-from .utils import ImageData
+from .utils import ImageData, ImageExtractionError
 from tenacity import retry, stop_after_attempt, wait_exponential
-from .constants import SUPPORTED_MODELS, discover_ollama_vision_models
+from .constants import (
+    OCR_PROMPTS,
+    SUPPORTED_MODELS,
+    discover_ollama_vision_models,
+)
 import logging
 
 _logger = logging.getLogger(__name__)
@@ -71,6 +79,8 @@ class LLM:
         **kwargs: Any,
     ):
         self.model_name = model_name
+        # Ollama adds a tag to the name, such as "glm-ocr:latest"
+        self.ocr_prompt = OCR_PROMPTS.get(model_name.split(":")[0])
         self.api_key = api_key
         self.ollama_config = ollama_config or {}
         self.openai_config = openai_config or {}
@@ -85,118 +95,68 @@ class LLM:
         self.device = device
         self.num_workers = num_workers
 
+        self.is_azure = bool(
+            self.openai_config.get("AZURE_OPENAI_API_KEY")
+            or self.openai_config.get("AZURE_ENDPOINT_URL")
+        )
+
+        if self.ocr_prompt is not None and (custom_prompt or detailed_extraction):
+            _logger.warning(
+                "%s ignores `custom_prompt` and `detailed_extraction`", model_name
+            )
+
         self.provider = self._get_provider_name(model_name)
+        if self.provider == "openai" and model_name.startswith("gpt-6"):
+            # GPT-6 models accept temperature and top_p only with reasoning off
+            self.kwargs = {"reasoning_effort": "none", **kwargs}
         self._init_llm()
 
     def _init_llm(self) -> None:
-        """Initialize the LLM client."""
+        """Prepare `_new_client`, which makes the client for one request.
+
+        A client cannot be kept, as its connections belong to one event loop and
+        each PDF is converted in its own.
+        """
         if self.provider == "ollama":
             import ollama
 
-            host = self.ollama_config.get("OLLAMA_HOST", "http://localhost:11434")
-            timeout = self.ollama_config.get("OLLAMA_REQUEST_TIMEOUT", 240.0)
+            # Without a host, the client uses the OLLAMA_HOST variable, then localhost
+            options = {
+                "host": self.ollama_config.get("OLLAMA_HOST"),
+                "timeout": self.ollama_config.get("OLLAMA_REQUEST_TIMEOUT", 240.0),
+                "trust_env": False,
+            }
+            self.client = ollama.Client(**options)
+            self._new_client = partial(ollama.AsyncClient, **options)
 
-            self.client = ollama.Client(host=host, timeout=timeout, trust_env=False)
-
-            if self.enable_concurrency:
-                self.aclient = ollama.AsyncClient(
-                    host=host, timeout=timeout, trust_env=False
-                )
+            # Ollama takes "10m" as text, but refuses a number of seconds as text
+            self.keep_alive = self.ollama_config.get("OLLAMA_KEEP_ALIVE", -1)
+            if re.fullmatch(r"-?\d+", str(self.keep_alive)):
+                self.keep_alive = int(self.keep_alive)
 
             try:
-                self.client.show(self.model_name)
-            except ollama.ResponseError as e:
-                if e.status_code == 404:
-                    current_digest, bars = "", {}
-                    for progress in self.client.pull(self.model_name, stream=True):
-                        digest = progress.get("digest", "")
-                        if digest != current_digest and current_digest in bars:
-                            bars[current_digest].close()
-
-                        if not digest:
-                            _logger.info(progress.get("status"))
-                            continue
-
-                        if digest not in bars and (total := progress.get("total")):
-                            bars[digest] = tqdm(
-                                total=total,
-                                desc=f"pulling {digest[7:19]}",
-                                unit="B",
-                                unit_scale=True,
-                            )
-
-                        if completed := progress.get("completed"):
-                            bars[digest].update(completed - bars[digest].n)
-
-                        current_digest = digest
+                self._pull_if_missing(ollama)
             except Exception as e:
                 raise LLMError(
                     f"Unable to download {self.model_name} from Ollama: {str(e)}"
                 )
 
-            try:
-                os.environ["OLLAMA_KEEP_ALIVE"] = str(
-                    self.ollama_config.get("OLLAMA_KEEP_ALIVE", -1)
-                )
-                if self.enable_concurrency:
-                    if self.device == "cuda":
-                        os.environ["OLLAMA_NUM_GPU"] = str(
-                            self.ollama_config.get(
-                                "OLLAMA_NUM_GPU", self.num_workers // 2
-                            )
-                        )
-                        os.environ["OLLAMA_NUM_PARALLEL"] = str(
-                            self.ollama_config.get(
-                                "OLLAMA_NUM_PARALLEL", self.num_workers * 8
-                            )
-                        )
-                        os.environ["OLLAMA_GPU_LAYERS"] = str(
-                            self.ollama_config.get("OLLAMA_GPU_LAYERS", "all")
-                        )
-                    elif self.device == "mps":
-                        os.environ["OLLAMA_NUM_GPU"] = str(
-                            self.ollama_config.get("OLLAMA_NUM_GPU", 1)
-                        )
-                        os.environ["OLLAMA_NUM_THREAD"] = str(
-                            self.ollama_config.get(
-                                "OLLAMA_NUM_THREAD", self.num_workers
-                            )
-                        )
-                        os.environ["OLLAMA_NUM_PARALLEL"] = str(
-                            self.ollama_config.get(
-                                "OLLAMA_NUM_PARALLEL", self.num_workers * 8
-                            )
-                        )
-                    else:
-                        os.environ["OLLAMA_NUM_THREAD"] = str(
-                            self.ollama_config.get(
-                                "OLLAMA_NUM_THREAD", self.num_workers
-                            )
-                        )
-                        os.environ["OLLAMA_NUM_PARALLEL"] = str(
-                            self.ollama_config.get(
-                                "OLLAMA_NUM_PARALLEL", self.num_workers * 10
-                            )
-                        )
-            except Exception as e:
-                raise LLMError(f"Unable to initialize Ollama client: {str(e)}")
-
         elif self.provider == "openai":
             #  support azure openai
-            if self.provider == "openai" and self.openai_config.get(
-                "AZURE_OPENAI_API_KEY"
-            ):
+            if self.is_azure:
                 try:
                     import openai
-                    from openai import AzureOpenAI, AsyncAzureOpenAI
+                    from openai import AsyncAzureOpenAI
                 except ImportError:
                     raise ImportError(
                         "OpenAI is not installed. Please install it using pip install 'vision-parse[openai]'."
                     )
 
                 try:
-                    azure_subscription_key = self.openai_config.get(
-                        "AZURE_OPENAI_API_KEY"
+                    azure_subscription_key = (
+                        self.openai_config.get("AZURE_OPENAI_API_KEY")
+                        or self.api_key
+                        or os.getenv("AZURE_OPENAI_API_KEY")
                     )
                     azure_endpoint_url = self.openai_config.get("AZURE_ENDPOINT_URL")
 
@@ -215,18 +175,13 @@ class LLM:
                     )
 
                     # Initialize Azure OpenAI client with key-based authentication
-                    if self.enable_concurrency:
-                        self.aclient = AsyncAzureOpenAI(
-                            azure_endpoint=azure_endpoint_url,
-                            api_key=azure_subscription_key,
-                            api_version=api_version,
-                        )
-                    else:
-                        self.client = AzureOpenAI(
-                            azure_endpoint=azure_endpoint_url,
-                            api_key=azure_subscription_key,
-                            api_version=api_version,
-                        )
+                    self._new_client = partial(
+                        AsyncAzureOpenAI,
+                        azure_endpoint=azure_endpoint_url,
+                        api_key=azure_subscription_key,
+                        api_version=api_version,
+                    )
+                    self._new_client()
 
                 except openai.OpenAIError as e:
                     raise LLMError(
@@ -241,34 +196,17 @@ class LLM:
                         "OpenAI is not installed. Please install it using pip install 'vision-parse[openai]'."
                     )
                 try:
-                    if self.enable_concurrency:
-                        self.aclient = openai.AsyncOpenAI(
-                            api_key=self.api_key,
-                            base_url=(
-                                self.openai_config.get("OPENAI_BASE_URL", None)
-                                if self.provider == "openai"
-                                else "https://api.openai.com"
-                            ),
-                            max_retries=self.openai_config.get("OPENAI_MAX_RETRIES", 3),
-                            timeout=self.openai_config.get("OPENAI_TIMEOUT", 240.0),
-                            default_headers=self.openai_config.get(
-                                "OPENAI_DEFAULT_HEADERS", None
-                            ),
-                        )
-                    else:
-                        self.client = openai.OpenAI(
-                            api_key=self.api_key,
-                            base_url=(
-                                self.openai_config.get("OPENAI_BASE_URL", None)
-                                if self.provider == "openai"
-                                else "https://api.openai.com"
-                            ),
-                            max_retries=self.openai_config.get("OPENAI_MAX_RETRIES", 3),
-                            timeout=self.openai_config.get("OPENAI_TIMEOUT", 240.0),
-                            default_headers=self.openai_config.get(
-                                "OPENAI_DEFAULT_HEADERS", None
-                            ),
-                        )
+                    self._new_client = partial(
+                        openai.AsyncOpenAI,
+                        api_key=self.api_key,
+                        base_url=self.openai_config.get("OPENAI_BASE_URL", None),
+                        max_retries=self.openai_config.get("OPENAI_MAX_RETRIES", 3),
+                        timeout=self.openai_config.get("OPENAI_TIMEOUT", 240.0),
+                        default_headers=self.openai_config.get(
+                            "OPENAI_DEFAULT_HEADERS", None
+                        ),
+                    )
+                    self._new_client()
                 except openai.OpenAIError as e:
                     raise LLMError(f"Unable to initialize OpenAI client: {str(e)}")
 
@@ -282,19 +220,84 @@ class LLM:
 
             try:
                 self._genai = genai
-                self.client = self._genai.Client(api_key=self.api_key)
-                self.model_name = self.model_name
+                self._new_client = partial(
+                    genai.Client, **{"api_key": self.api_key, **self.gemini_config}
+                )
+                self._new_client()
             except Exception as e:
                 raise LLMError(f"Unable to initialize Gemini client: {str(e)}")
+
+        elif self.provider == "mistral":
+            self.api_key = self.api_key or os.getenv("MISTRAL_API_KEY")
+            if not self.api_key:
+                raise LLMError("Set `api_key` or the MISTRAL_API_KEY variable")
+
+        elif self.provider == "indra":
+            try:
+                import indra_ocr
+            except ImportError:
+                raise ImportError(
+                    "Indra OCR is not installed. Please install it using pip install indra-ocr (needs Python 3.10 to 3.14), or choose another `model_name`."
+                )
+
+            if self.ollama_config or self.openai_config or self.gemini_config:
+                _logger.warning(
+                    "%s ignores the Ollama, OpenAI and Gemini settings. Set `model_name` to use another model",
+                    self.model_name,
+                )
+
+            variant = "tiny" if self.model_name == "indra-tiny" else "default"
+            try:
+                # Downloads the model on the first run
+                self._indra_reader = indra_ocr.load(variant=variant, **self.kwargs)
+            except Exception as e:
+                raise LLMError(f"Unable to load {self.model_name}: {str(e)}")
+            self._indra_lock = Lock()
+
+    def _pull_if_missing(self, ollama: Any) -> None:
+        """Download the model if the Ollama server does not have it yet."""
+        try:
+            self.client.show(self.model_name)
+            return
+        except ollama.ResponseError as e:
+            if e.status_code != 404:
+                return
+
+        current_digest, bars = "", {}
+        for progress in self.client.pull(self.model_name, stream=True):
+            digest = progress.get("digest", "")
+            if digest != current_digest and current_digest in bars:
+                bars[current_digest].close()
+
+            if not digest:
+                _logger.info(progress.get("status"))
+                continue
+
+            if digest not in bars and (total := progress.get("total")):
+                bars[digest] = tqdm(
+                    total=total,
+                    desc=f"pulling {digest[7:19]}",
+                    unit="B",
+                    unit_scale=True,
+                )
+
+            if completed := progress.get("completed"):
+                bars[digest].update(completed - bars[digest].n)
+
+            current_digest = digest
 
     def _get_provider_name(self, model_name: str) -> str:
         """Get the provider name for a given model name."""
         try:
             return SUPPORTED_MODELS[model_name]
         except KeyError:
-            dynamic_models = discover_ollama_vision_models()
-            if model_name in dynamic_models:
-                return dynamic_models[model_name]
+            dynamic_models = discover_ollama_vision_models(
+                self.ollama_config.get("OLLAMA_HOST")
+            )
+            # Ollama lists a model pulled without a tag as "name:latest"
+            for name in (model_name, f"{model_name}:latest"):
+                if name in dynamic_models:
+                    return dynamic_models[name]
 
             all_models = {**SUPPORTED_MODELS, **dynamic_models}
             supported_models = ", ".join(
@@ -314,13 +317,32 @@ class LLM:
             return await self._openai(base64_encoded, prompt, structured)
         elif self.provider == "gemini":
             return await self._gemini(base64_encoded, prompt, structured)
+        elif self.provider == "mistral":
+            return await self._mistral(base64_encoded)
+        elif self.provider == "indra":
+            return self._indra(base64_encoded)
 
     async def generate_markdown(
-        self, base64_encoded: str, bitmap: pdfium.PdfBitmap, page_number: int
+        self,
+        base64_encoded: str,
+        page_image: Union[np.ndarray, None],
+        page_number: int,
+        picture_boxes: Union[List[Tuple[int, int, int, int]], None] = None,
     ) -> Any:
         """Generate markdown formatted text from a base64-encoded image using appropriate model provider."""
-        extracted_images = []
-        if self.detailed_extraction:
+        markdown_content = None
+        prompt = self.ocr_prompt
+        ocr_only = prompt is not None
+        if not ocr_only:
+            prompt = self._md_prompt_template.render(
+                extracted_text="",
+                tables_detected="Yes",
+                latex_equations_detected="No",
+                confidence_score_text=0.0,
+                custom_prompt=self.custom_prompt,
+            )
+
+        if self.detailed_extraction and not ocr_only:
             try:
                 response = await self._get_response(
                     base64_encoded,
@@ -331,68 +353,121 @@ class LLM:
                 json_response = ImageDescription.model_validate_json(response)
 
                 if json_response.text_detected.strip() == "No":
-                    return ""
-
-                if (
+                    markdown_content = ""
+                elif (
                     self.provider == "ollama"
+                    and self.custom_prompt is None
                     and float(json_response.confidence_score_text) > 0.6
                     and json_response.tables_detected.strip() == "No"
                     and json_response.latex_equations_detected.strip() == "No"
-                    and (
-                        json_response.images_detected.strip() == "No"
-                        or self.image_mode is None
-                    )
                 ):
-                    return json_response.extracted_text
-
-                if (
-                    json_response.images_detected.strip() == "Yes"
-                    and self.image_mode is not None
-                ):
-                    extracted_images = ImageData.extract_images(
-                        bitmap, self.image_mode, page_number
+                    markdown_content = self._strip_code_fence(
+                        json_response.extracted_text
                     )
-
-                prompt = self._md_prompt_template.render(
-                    extracted_text=json_response.extracted_text,
-                    tables_detected=json_response.tables_detected,
-                    latex_equations_detected=json_response.latex_equations_detected,
-                    confidence_score_text=float(json_response.confidence_score_text),
-                    custom_prompt=self.custom_prompt,
-                )
+                else:
+                    prompt = self._md_prompt_template.render(
+                        extracted_text=json_response.extracted_text,
+                        tables_detected=json_response.tables_detected,
+                        latex_equations_detected=json_response.latex_equations_detected,
+                        confidence_score_text=float(
+                            json_response.confidence_score_text
+                        ),
+                        custom_prompt=self.custom_prompt,
+                    )
 
             except Exception:
                 _logger.warning(
-                    "Detailed extraction failed. Falling back to simple extraction."
+                    "Detailed extraction failed on page %d. Falling back to simple extraction.",
+                    page_number + 1,
                 )
-                self.detailed_extraction = False
 
-        if not self.detailed_extraction:
-            prompt = self._md_prompt_template.render(
-                extracted_text="",
-                tables_detected="Yes",
-                latex_equations_detected="No",
-                confidence_score_text=0.0,
-                custom_prompt=self.custom_prompt,
+        if markdown_content is None:
+            markdown_content = await self._get_response(
+                base64_encoded, prompt, structured=False
             )
 
-        markdown_content = await self._get_response(
-            base64_encoded, prompt, structured=False
-        )
+        markdown_content = self._widen_table_headers(markdown_content)
+        markdown_content = self._mark_bullets(markdown_content)
 
-        if extracted_images:
-            if self.image_mode == "url":
-                for image_data in extracted_images:
-                    markdown_content += (
-                        f"\n\n![{image_data.image_url}]({image_data.image_url})"
-                    )
-            elif self.image_mode == "base64":
-                for image_data in extracted_images:
-                    markdown_content += (
-                        f"\n\n![{image_data.image_url}]({image_data.base64_encoded})"
-                    )
+        if self.image_mode is not None:
+            markdown_content += self._picture_links(
+                page_image, page_number, picture_boxes
+            )
 
         return markdown_content
+
+    def _picture_links(
+        self,
+        page_image: Union[np.ndarray, None],
+        page_number: int,
+        picture_boxes: Union[List[Tuple[int, int, int, int]], None],
+    ) -> str:
+        """Cut the pictures out of a page and return the markdown links to them."""
+        try:
+            images = ImageData.extract_images(
+                page_image, self.image_mode, page_number, boxes=picture_boxes
+            )
+        except ImageExtractionError as e:
+            _logger.warning("No pictures taken from page %d: %s", page_number + 1, e)
+            return ""
+
+        return "".join(
+            f"\n\n![{image.image_url}]({image.base64_encoded or image.image_url})"
+            for image in images
+        )
+
+    def _warn_incomplete(self, reason: Any) -> None:
+        _logger.warning(
+            "%s stopped before the end of the page (%s), so its text is incomplete.",
+            self.model_name,
+            reason,
+        )
+
+    @staticmethod
+    def _mark_bullets(text: str) -> str:
+        """Turn printed bullets into markdown lists, which otherwise run together."""
+        text = re.sub(r"(?m)^([ \t]*)• *(?=[^\s•])", r"\1- ", text)
+        # Three spaces put these under both "- " and "1. "
+        return re.sub(r"(?m)^[ \t]*◦ *(?=\S)", "   - ", text)
+
+    @staticmethod
+    def _widen_table_headers(text: str) -> str:
+        """Give each table header as many columns as the widest row, as viewers hide the cells beyond it."""
+
+        def widen(table: re.Match) -> str:
+            rows = table.group().split("\n")
+            widths = [len(re.findall(r"(?<!\\)\|", row)) - 1 for row in rows]
+            rows[0] += "  |" * (max(widths) - widths[0])
+            rows[1] += "---|" * (max(widths) - widths[1])
+            return "\n".join(rows)
+
+        return re.sub(
+            r"^\|.*\|\n\|[-:| ]+\|(\n\|.*\|)+$", widen, text, flags=re.MULTILINE
+        )
+
+    @staticmethod
+    def _strip_code_fence(text: str) -> str:
+        """Remove the code fence that some models put around the whole answer."""
+        whole = re.fullmatch(
+            r"\s*```(markdown|md)?[ \t]*\n(.*?)\n?```\s*", text, flags=re.DOTALL
+        )
+        # Other fences inside belong to the page, so only a "markdown" fence can go round them.
+        # A closing fence names no language, so one that does starts a second block.
+        if whole:
+            inner_fences = re.findall(r"```(\w*)", whole.group(2))
+            if not inner_fences or (
+                whole.group(1)
+                and len(inner_fences) % 2 == 0
+                and not any(inner_fences[1::2])
+            ):
+                return whole.group(2)
+
+        return re.sub(
+            r"^```(?:markdown|md)[ \t]*\n((?:(?!```).)*?)\n?```[ \t]*$",
+            r"\1",
+            text,
+            flags=re.DOTALL | re.MULTILINE,
+        )
 
     @retry(
         reraise=True,
@@ -404,51 +479,41 @@ class LLM:
     ) -> Any:
         """Process base64-encoded image through Ollama vision models."""
         try:
-            if self.enable_concurrency:
-                response = await self.aclient.chat(
-                    model=self.model_name,
-                    format=ImageDescription.model_json_schema() if structured else None,
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": prompt,
-                            "images": [base64_encoded],
-                        }
-                    ],
-                    options={
-                        "temperature": 0.0 if structured else self.temperature,
-                        "top_p": 0.4 if structured else self.top_p,
-                        **self.kwargs,
-                    },
-                    keep_alive=-1,
-                )
-            else:
-                response = self.client.chat(
-                    model=self.model_name,
-                    format=ImageDescription.model_json_schema() if structured else None,
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": prompt,
-                            "images": [base64_encoded],
-                        }
-                    ],
-                    options={
-                        "temperature": 0.0 if structured else self.temperature,
-                        "top_p": 0.4 if structured else self.top_p,
-                        **self.kwargs,
-                    },
-                    keep_alive=-1,
-                )
-
-            return re.sub(
-                r"```(?:markdown)?\n(.*?)\n```",
-                r"\1",
-                response["message"]["content"],
-                flags=re.DOTALL,
+            client = self._new_client()
+            response = await client.chat(
+                model=self.model_name,
+                format=ImageDescription.model_json_schema() if structured else None,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": prompt,
+                        "images": [base64_encoded],
+                    }
+                ],
+                options={
+                    # Ollama's own default is 4096 on small GPUs, which cuts dense pages
+                    "num_ctx": 8192,
+                    "temperature": 0.0 if structured else self.temperature,
+                    "top_p": 0.4 if structured else self.top_p,
+                    **self.kwargs,
+                },
+                think=False,
+                keep_alive=self.keep_alive,
             )
+
+            if response.get("done_reason") == "length":
+                self._warn_incomplete("length")
+
+            text = response["message"]["content"]
+            if self.ocr_prompt is not None:
+                # DeepSeek-OCR leaves markers such as <|md_start|>, and \( \) round equations
+                text = re.sub(r"<\|\w+\|>\n?", "", text)
+                text = re.sub(r"(?<!\\)\\[()]", "$", text)
+                text = re.sub(r"(?<!\\)\\[\[\]]", "$$", text)
+
+            return self._strip_code_fence(text)
         except Exception as e:
-            raise LLMError(f"Ollama Model processing failed: {str(e)}")
+            raise LLMError(f"Ollama Model processing failed: {str(e) or repr(e)}")
 
     @retry(
         reraise=True,
@@ -459,6 +524,7 @@ class LLM:
         self, base64_encoded: str, prompt: str, structured: bool = False
     ) -> Any:
         """Process base64-encoded image through OpenAI vision models."""
+        client = self._new_client()
         try:
             messages = [
                 {
@@ -475,77 +541,37 @@ class LLM:
                 }
             ]
 
-            if self.enable_concurrency:
-                if structured:
-                    if os.getenv("AZURE_OPENAI_API_KEY"):
-                        response = await self.aclient.chat.completions.create(
-                            model=self.model_name,
-                            messages=messages,
-                            temperature=0.0,
-                            top_p=0.4,
-                            response_format={"type": "json_object"},
-                            stream=False,
-                            **self.kwargs,
-                        )
-                    else:
-                        response = await self.aclient.beta.chat.completions.parse(
-                            model=self.model_name,
-                            response_format=ImageDescription,
-                            messages=messages,
-                            temperature=0.0,
-                            top_p=0.4,
-                            **self.kwargs,
-                        )
-                    return response.choices[0].message.content
-
-                response = await self.aclient.chat.completions.create(
+            if structured:
+                response = await client.beta.chat.completions.parse(
                     model=self.model_name,
+                    response_format=ImageDescription,
                     messages=messages,
-                    temperature=self.temperature,
-                    top_p=self.top_p,
-                    stream=False,
+                    temperature=0.0,
+                    top_p=0.4,
                     **self.kwargs,
                 )
-            else:
-                if structured:
-                    if os.getenv("AZURE_OPENAI_API_KEY"):
-                        response = self.client.chat.completions.create(
-                            model=self.model_name,
-                            messages=messages,
-                            temperature=0.0,
-                            top_p=0.4,
-                            response_format={"type": "json_object"},
-                            stream=False,
-                            **self.kwargs,
-                        )
-                    else:
-                        response = self.client.beta.chat.completions.parse(
-                            model=self.model_name,
-                            response_format=ImageDescription,
-                            messages=messages,
-                            temperature=0.0,
-                            top_p=0.4,
-                            **self.kwargs,
-                        )
-                    return response.choices[0].message.content
+                return response.choices[0].message.content
 
-                response = self.client.chat.completions.create(
-                    model=self.model_name,
-                    messages=messages,
-                    temperature=self.temperature,
-                    top_p=self.top_p,
-                    stream=False,
-                    **self.kwargs,
-                )
-
-            return re.sub(
-                r"```(?:markdown)?\n(.*?)\n```",
-                r"\1",
-                response.choices[0].message.content,
-                flags=re.DOTALL,
+            response = await client.chat.completions.create(
+                model=self.model_name,
+                messages=messages,
+                temperature=self.temperature,
+                top_p=self.top_p,
+                stream=False,
+                **self.kwargs,
             )
+
+            choice = response.choices[0]
+            if choice.message.content is None:
+                raise LLMError(choice.message.refusal or choice.finish_reason)
+            if choice.finish_reason in ("length", "content_filter"):
+                self._warn_incomplete(choice.finish_reason)
+
+            return self._strip_code_fence(choice.message.content)
         except Exception as e:
-            raise LLMError(f"OpenAI Model processing failed: {str(e)}")
+            raise LLMError(f"OpenAI Model processing failed: {str(e) or repr(e)}")
+        finally:
+            await client.close()
 
     @retry(
         reraise=True,
@@ -556,48 +582,85 @@ class LLM:
         self, base64_encoded: str, prompt: str, structured: bool = False
     ) -> Any:
         """Process base64-encoded image through Gemini vision models."""
+        client = self._new_client()
         try:
             image_bytes = base64.b64decode(base64_encoded)
 
-            if self.enable_concurrency:
-                response = await self.client.aio.models.generate_content(
-                    model=self.model_name,
-                    contents=[
-                        self._genai.types.Part.from_bytes(
-                            data=image_bytes, mime_type="image/png"
-                        ),
-                        prompt,
-                    ],
-                    config=self._genai.types.GenerateContentConfig(
-                        response_mime_type="application/json" if structured else None,
-                        response_schema=ImageDescription if structured else None,
-                        temperature=0.0 if structured else self.temperature,
-                        top_p=0.4 if structured else self.top_p,
-                        **self.kwargs,
+            response = await client.aio.models.generate_content(
+                model=self.model_name,
+                contents=[
+                    self._genai.types.Part.from_bytes(
+                        data=image_bytes, mime_type="image/png"
                     ),
-                )
-            else:
-                response = self.client.models.generate_content(
-                    model=self.model_name,
-                    contents=[
-                        self._genai.types.Part.from_bytes(
-                            data=image_bytes, mime_type="image/png"
-                        ),
-                        prompt,
-                    ],
-                    config=self._genai.types.GenerateContentConfig(
-                        response_mime_type="application/json" if structured else None,
-                        response_schema=ImageDescription if structured else None,
-                        temperature=0.0 if structured else self.temperature,
-                        top_p=0.4 if structured else self.top_p,
-                        **self.kwargs,
-                    ),
-                )
-
-            return re.sub(
-                r"```(?:markdown)?\n(.*?)\n```", r"\1", response.text, flags=re.DOTALL
+                    prompt,
+                ],
+                config=self._genai.types.GenerateContentConfig(
+                    response_mime_type="application/json" if structured else None,
+                    response_schema=ImageDescription if structured else None,
+                    temperature=0.0 if structured else self.temperature,
+                    top_p=0.4 if structured else self.top_p,
+                    **self.kwargs,
+                ),
             )
+
+            text = response.text  # Reading it prints a warning, so read it once
+            reason = response.candidates and response.candidates[0].finish_reason
+            finished = reason == self._genai.types.FinishReason.STOP
+            if not text and not finished:
+                raise LLMError(f"no text returned, finish reason: {reason}")
+            if not finished:
+                self._warn_incomplete(reason)
+
+            return self._strip_code_fence(text or "")
         except self._genai.errors.APIError as e:
             raise LLMError(f"Gemini API error: {str(e)}")
         except Exception as e:
-            raise LLMError(f"Gemini Model processing failed: {str(e)}")
+            raise LLMError(f"Gemini Model processing failed: {str(e) or repr(e)}")
+        finally:
+            # Older versions of google-genai have no way to close it
+            if hasattr(client.aio, "aclose"):
+                await client.aio.aclose()
+
+    @retry(
+        reraise=True,
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=4, max=10),
+    )
+    async def _mistral(self, base64_encoded: str) -> str:
+        """Read a base64-encoded image with Mistral's OCR API, which takes no prompt."""
+        try:
+            async with httpx.AsyncClient(timeout=240.0) as client:
+                response = await client.post(
+                    "https://api.mistral.ai/v1/ocr",
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    json={
+                        "model": self.model_name,
+                        "document": {
+                            "type": "image_url",
+                            "image_url": f"data:image/png;base64,{base64_encoded}",
+                        },
+                        **self.kwargs,
+                    },
+                )
+            if response.is_error:
+                raise LLMError(f"{response.status_code} {response.text}")
+
+            # Each picture leaves a link to a file that was not sent back
+            return re.sub(
+                r"!\[(img-\d+\.\w+)\]\(\1\)\n*",
+                "",
+                response.json()["pages"][0]["markdown"],
+            )
+        except Exception as e:
+            raise LLMError(f"Mistral Model processing failed: {str(e) or repr(e)}")
+
+    def _indra(self, base64_encoded: str) -> str:
+        """Read a base64-encoded image with Indra OCR, which runs in this process."""
+        try:
+            png = np.frombuffer(base64.b64decode(base64_encoded), np.uint8)
+            image = cv2.imdecode(png, cv2.IMREAD_GRAYSCALE)
+            # A reader can't be used by two threads at the same time
+            with self._indra_lock:
+                return self._indra_reader.ocr(image).markdown or ""
+        except Exception as e:
+            raise LLMError(f"Indra Model processing failed: {str(e) or repr(e)}")

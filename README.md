@@ -21,17 +21,18 @@ Vision Parse harnesses the power of Vision Language Models to revolutionize docu
 
 - 📝 **Scanned Document Processing**: Intelligently identifies and extracts text, tables, and LaTeX equations from scanned documents into markdown-formatted content with high precision
 - 🎨 **Advanced Content Formatting**: Preserves LaTeX equations, hyperlinks, images, and document hierarchy for markdown-formatted content
-- 🤖 **Multi-LLM Support**: Seamlessly integrates with multiple Vision LLM providers such as OpenAI, Gemini, and Llama for optimal accuracy and speed
-- 📁 **Local Model Hosting**: Supports local model hosting with Ollama for secure, no-cost, private, and offline document processing
+- 🤖 **Multi-LLM Support**: Seamlessly integrates with multiple Vision LLM providers such as OpenAI, Gemini, Mistral, and Ollama for optimal accuracy and speed
+- 📁 **Local Models**: Reads documents on your own computer with Indra OCR (the default) or Ollama for secure, no-cost, private, and offline document processing
 
 
 ## 🚀 Getting Started
 
 ### Prerequisites
 
-- 🐍 Python >= 3.9
-- 🖥️ Ollama (if you want to use local models)
-- 🤖 API Key for OpenAI or Google Gemini (if you want to use OpenAI or Google Gemini)
+- 🐍 Python >= 3.9 (the default model needs Python 3.10 to 3.14, and up to 3.13 on Intel Macs)
+- 🍎 On a Mac, Python 3.13 needs macOS 13 or later, and Python 3.14 needs macOS 14 or later
+- 🖥️ Ollama (if you want to use its local models)
+- 🤖 API Key for OpenAI, Google Gemini or Mistral (if you want to use their models)
 
 ### Installation
 
@@ -51,7 +52,7 @@ pip install 'vision-parse[all]'
 **Install the package from source:**
 
 ```bash
-pip install 'git+https://github.com/iamarunbrahma/vision-parse.git#egg=vision-parse[all]'
+pip install 'vision-parse[all] @ git+https://github.com/iamarunbrahma/vision-parse.git'
 ```
 
 ### Setting up Ollama (Optional)
@@ -70,12 +71,28 @@ Check out [Docker Setup Guide](docs/docker_setup.md) on how to setup Vision Pars
 ```python
 from vision_parse import VisionParser
 
+# The default model, indra-tiny, runs on the CPU without Ollama or an API key
+parser = VisionParser()
+markdown_pages = parser.convert_pdf("input_document.pdf")
+
+for i, page_content in enumerate(markdown_pages):
+    print(f"\n--- Page {i+1} ---\n{page_content}")
+```
+
+> [!IMPORTANT]
+> `indra-tiny` is fast and good at printed text and tables in English and other languages in Latin script. It can't read equations, handwriting or other scripts such as Hindi, Chinese or Russian, and gives wrong characters instead of an error. For those, choose another model from the [list below](#-supported-models).
+
+### Ollama Models Usage
+
+```python
+from vision_parse import VisionParser
+
 # Initialize parser
 parser = VisionParser(
-    model_name="llama3.2-vision:11b", # For local models, you don't need to provide the api key
+    model_name="qwen3.5:2b-q4_K_M", # For local models, you don't need to provide the api key
     temperature=0.4,
     top_p=0.5,
-    image_mode="url", # Image mode can be "url", "base64" or None
+    image_mode="url", # "url" saves the pictures as PNG files in the current folder, "base64" puts them in the text, None leaves them out
     detailed_extraction=False, # Set to True for more detailed extraction
     enable_concurrency=False, # Set to True for parallel processing
 )
@@ -100,18 +117,19 @@ Strictly preserve markdown formatting during text extraction from scanned docume
 
 # Initialize parser with Ollama configuration
 parser = VisionParser(
-    model_name="llama3.2-vision:11b",
+    model_name="qwen3.5:2b-q4_K_M",
     temperature=0.7,
     top_p=0.6,
-    num_ctx=4096,
+    num_ctx=16384, # 8192 by default, a lower value can cut dense pages
     image_mode="base64",
     custom_prompt=custom_prompt,
     detailed_extraction=True,
     ollama_config={
-        "OLLAMA_NUM_PARALLEL": 8,
         "OLLAMA_REQUEST_TIMEOUT": 240,
+        "OLLAMA_KEEP_ALIVE": "10m",
     },
-    enable_concurrency=True,
+    enable_concurrency=True, # Start Ollama with OLLAMA_NUM_PARALLEL set to num_workers
+    num_workers=4,
 )
 
 # Convert PDF to markdown
@@ -121,7 +139,7 @@ markdown_pages = parser.convert_pdf(pdf_path)
 > [!TIP]
 > Please refer to [FAQs](docs/faq.md) for more details on how to improve the performance of locally hosted vision models.
 
-### API Models Usage (OpenAI, Azure OpenAI, Gemini)
+### API Models Usage (OpenAI, Azure OpenAI, Gemini, Mistral)
 
 ```python
 from vision_parse import VisionParser
@@ -129,7 +147,7 @@ from vision_parse import VisionParser
 
 # Initialize parser with OpenAI model
 parser = VisionParser(
-    model_name="gpt-4o",
+    model_name="gpt-6-luna",
     api_key="your-openai-api-key", # Get the OpenAI API key from https://platform.openai.com/api-keys
     temperature=0.7,
     top_p=0.4,
@@ -155,7 +173,7 @@ parser = VisionParser(
 
 # Initialize parser with Google Gemini model
 parser = VisionParser(
-    model_name="gemini-2.5-flash",
+    model_name="gemini-3.5-flash-lite",
     api_key="your-gemini-api-key", # Get the Gemini API key from https://aistudio.google.com/app/apikey
     temperature=0.7,
     top_p=0.4,
@@ -164,24 +182,46 @@ parser = VisionParser(
     enable_concurrency=True,
 )
 
+
+# Initialize parser with Mistral OCR
+parser = VisionParser(
+    model_name="mistral-ocr-latest",
+    api_key="your-mistral-api-key", # Get the Mistral API key from https://console.mistral.ai/api-keys
+    image_mode="url",
+    enable_concurrency=True,
+)
 ```
+
+If a page fails, `convert_pdf` raises a `VisionParserError`. The pages converted before it are in its `converted_pages`.
 
 ## ✅ Supported Models
 
 This package supports the following Vision LLM models:
 
-| **Model Name** | **Provider Name** |
-|:------------:|:----------:|
-| gpt-4o | OpenAI |
-| gpt-4o-mini | OpenAI |
-| gemini-2.5-pro | Google |
-| gemini-2.5-flash | Google |
-| gemini-2.0-flash | Google |
-| llava:13b | Ollama |
-| llava:34b | Ollama |
-| llama3.2-vision:11b | Ollama |
-| llama3.2-vision:70b | Ollama |
-| deepseek-r1:32b | Ollama |
+| **Model Name** | **Provider Name** | **Notes** |
+|:------------:|:----------:|:----------|
+| indra-tiny | Indra OCR | Default model. Fastest, runs on the CPU, 1 MB download. For printed text and tables in Latin script, no equations |
+| indra-ocr | Indra OCR | Nearly as fast, and also made for handwriting and 80+ languages, but misses many longer equations, 114 MB download. See the licence below |
+| gpt-6-luna | OpenAI | Lowest cost |
+| gpt-6.1-terra | OpenAI | More capable, costs more |
+| gemini-3.5-flash-lite | Google | Lowest cost |
+| gemini-3.6-flash | Google | More capable, costs more |
+| mistral-ocr-latest | Mistral | Made for OCR, priced per page |
+| qwen3.5:2b-q4_K_M | Ollama | Good for equations and headings, but can fail on forms and dense tables, 1.9 GB download |
+| qwen3.5:4b-q4_K_M | Ollama | More accurate than the 2B model but slower, 3.3 GB download |
+| glm-ocr | Ollama | 0.9B model made for OCR, reads text and numbers well, but leaves out heading marks and sometimes a box or a table's headings, 2.7 GB download |
+| deepseek-ocr | Ollama | 3B model made for OCR, good for text and equations, unreliable on tables and forms, 6.7 GB download |
+| gemma4:e4b | Ollama | Good for plain text, weaker on tables with empty cells, 6.6 to 9.5 GB download |
+
+You can also use any other vision model you have pulled into Ollama.
+
+The models made for OCR (`glm-ocr`, `deepseek-ocr`, `mistral-ocr-latest`, `indra-tiny` and `indra-ocr`) read a page in one step, so they ignore `custom_prompt` and `detailed_extraction`. Indra returns tables as HTML.
+
+> [!IMPORTANT]
+> The `indra-ocr` model has [its own licence](https://huggingface.co/datalab-to/indra-ocr/blob/main/LICENSE). It is free for research and personal use, but not for companies with more than $5 million in revenue or funding, or for products that compete with Datalab. `indra-tiny` is under Apache 2.0.
+
+> [!NOTE]
+> OpenAI switches off gpt-4o and gpt-4o-mini on 14 January 2027. Both still work here until then, and for longer with Azure OpenAI. Ollama 0.30 and later can't load llama3.2-vision.
 
 ## 🔧 Customization Parameters
 
@@ -194,9 +234,10 @@ Vision Parse offers several customization parameters to enhance document process
 | ollama_config | Specify custom configuration for Ollama client initialization | dict |
 | openai_config | Specify custom configuration for OpenAI or Azure OpenAI client initialization | dict |
 | gemini_config | Specify custom configuration for Gemini client initialization | dict |
-| image_mode | Sets the image output format for the model i.e. if you want image url in markdown content or base64 encoded image | str |
+| image_mode | What to do with the pictures in the PDF. `"url"` saves them as `image_<page>_<number>.png` in the current folder and links to them, so convert each PDF in its own folder. `"base64"` puts them in the text. `None` (default) leaves them out | str |
 | detailed_extraction | Enable advanced content extraction to extract complex information such as LaTeX equations, tables, images, etc. | bool |
 | enable_concurrency | Enable parallel processing of multiple pages in a PDF document in a single request | bool |
+| num_workers | Number of pages processed at a time with `enable_concurrency` | int |
 
 > [!TIP]
 > For more details on custom model configuration i.e. `openai_config`, `gemini_config`, and `ollama_config`; please refer to [Model Configuration](docs/model_config.md).

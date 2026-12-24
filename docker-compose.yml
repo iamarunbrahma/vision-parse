@@ -11,6 +11,8 @@ services:
       - MODEL_NAME=${MODEL_NAME:?MODEL_NAME is required}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}  # Optional: For OpenAI models
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}  # Optional: For Gemini models
+      - MISTRAL_API_KEY=${MISTRAL_API_KEY:-}  # Optional: For Mistral models
+      - GRADIO_SERVER_NAME=0.0.0.0  # Lets the example app be reached from outside the container
     volumes:
       - .:/app
     working_dir: /app
@@ -18,6 +20,7 @@ services:
     stdin_open: true
     ports:
       - "11434:11434"  # Expose Ollama port
+      - "127.0.0.1:7860:7860"  # Example app, only for this computer
     deploy:
       resources:
         limits:

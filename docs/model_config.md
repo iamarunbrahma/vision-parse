@@ -6,15 +6,13 @@ Pass the following configuration settings to `ollama_config` parameter while ini
 
 | **Custom Configuration** | **Description** |
 |:---------:|:-----------:|
-| OLLAMA_NUM_PARALLEL | Number of parallel requests to Ollama server |
 | OLLAMA_REQUEST_TIMEOUT | Timeout for requests to the Ollama server (by default, it's set to 240.0) |
-| OLLAMA_NUM_GPU | Number of GPUs to use if available |
-| OLLAMA_NUM_THREAD | Number of CPU threads to use |
-| OLLAMA_KEEP_ALIVE | Keep-alive timeout for the Ollama server (by default, it's set to -1) |
-| OLLAMA_HOST | Host URL for the Ollama server (by default, it's set to http://localhost:11434 ) |
-| OLLAMA_GPU_LAYERS | Number of layers to use if GPU is available |
+| OLLAMA_KEEP_ALIVE | How long the model stays in memory, such as "10m" (by default, it's set to -1, which keeps it there) |
+| OLLAMA_HOST | Host URL for the Ollama server (by default, the `OLLAMA_HOST` environment variable, then http://localhost:11434 ) |
 
-For model-specific parameters (like temperature, top_p, etc.), please refer to the [Ollama Model Parameters documentation](https://github.com/ollama/ollama/blob/main/docs/modelfile.md#valid-parameters-and-values). You can pass model-specific parameters as additional kwargs to the `VisionParser` class.
+For model-specific parameters (like temperature, top_p, etc.), please refer to the [Ollama Model Parameters documentation](https://github.com/ollama/ollama/blob/main/docs/modelfile.md#valid-parameters-and-values). You can pass model-specific parameters as additional kwargs to the `VisionParser` class, for example `num_ctx=16384` (by default, it's set to 8192), `num_gpu` for the number of layers on the GPU and `num_thread` for the number of CPU threads.
+
+`OLLAMA_NUM_PARALLEL` is a setting of the server, so set it where you start Ollama: `OLLAMA_NUM_PARALLEL=4 ollama serve`.
 
 ### OpenAI Client:
 
@@ -39,3 +37,15 @@ Pass the following configuration settings to `openai_config` parameter while ini
 | AZURE_ENDPOINT_URL | Azure OpenAI Endpoint URL |
 | AZURE_DEPLOYMENT_NAME | Azure OpenAI Deployment Name |
 | AZURE_OPENAI_API_VERSION | Azure OpenAI API Version (by default, it's set to "2024-08-01-preview") |
+
+### Gemini Client:
+
+Everything in `gemini_config` is passed to `genai.Client`, for example `{"http_options": {"timeout": 60000}}`. You can pass model-specific parameters such as `max_output_tokens` as additional kwargs to the `VisionParser` class.
+
+### Mistral Client:
+
+Pass the key as `api_key`, or set the `MISTRAL_API_KEY` environment variable. Additional kwargs are sent with each request, see the [Mistral OCR API documentation](https://docs.mistral.ai/api/endpoint/ocr).
+
+### Indra OCR:
+
+Additional kwargs are passed to `indra_ocr.load`, for example `threads=8`. Pages are drawn at 200 dpi unless you pass your own `page_config`, and are read one at a time even with `enable_concurrency`.

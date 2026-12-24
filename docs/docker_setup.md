@@ -38,11 +38,12 @@ sudo apt-get install -y nvidia-container-toolkit
 Export the required environment variables in your terminal:
 ```bash
 # Required: Choose one of the following models
-export MODEL_NAME=llama3.2-vision:11b  # select the model name from the list of supported models
+export MODEL_NAME=qwen3.5:2b-q4_K_M  # select the model name from the list of supported models
 
 # Optional: API keys (required only for specific models)
 export OPENAI_API_KEY=your_openai_api_key
 export GEMINI_API_KEY=your_gemini_api_key
+export MISTRAL_API_KEY=your_mistral_api_key
 ```
 
 ## Running Docker Container
@@ -79,6 +80,8 @@ To run the Vision Parse application:
 # Execute the python script inside the container
 docker compose exec vision-parse python docs/examples/gradio_app.py
 ```
+
+Then open http://localhost:7860 in your browser.
 
 ## Troubleshooting
 
