@@ -11,7 +11,15 @@ from .llm import LLM
 from concurrent.futures import Future
 from threading import Event, Lock, Thread
 import numpy as np
+import logging
 import warnings
+
+_logger = logging.getLogger(__name__)
+
+# A PDF can state any page size, and each pixel takes about 7 bytes while a page is drawn
+MAX_PAGE_PIXELS = 100_000_000
+# PDFium leaves out text that is more than about 32,000 pixels from the top
+MAX_PAGE_SIDE = 30_000
 
 # PDFium crashes the whole process when two threads use it at the same time
 _PDFIUM_LOCK = Lock()
@@ -108,10 +116,25 @@ class VisionParser:
             page = pdf_document.get_page(page_number)
             bitmap = None
             try:
+                scale = self.page_config.dpi / 72
+                width, height = page.get_size()
+                max_scale = min(
+                    (MAX_PAGE_PIXELS / max(width * height, 1)) ** 0.5,
+                    MAX_PAGE_SIDE / max(width, height, 1),
+                )
+                if scale > max_scale:
+                    scale = max_scale
+                    _logger.warning(
+                        "Page %d is too large for %d dpi, so it is drawn at %d dpi",
+                        page_number + 1,
+                        self.page_config.dpi,
+                        scale * 72,
+                    )
+
                 # Create high-quality image from PDF page using pypdfium2, which
                 # already applies the rotation stored in the page
                 bitmap = page.render(
-                    scale=self.page_config.dpi / 72,
+                    scale=scale,
                     rev_byteorder=False,  # Keep BGR format for consistency
                     draw_annots=self.page_config.include_annotations,
                     may_draw_forms=self.page_config.include_annotations,

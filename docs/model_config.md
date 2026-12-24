@@ -42,7 +42,7 @@ Pass the following configuration settings to `openai_config` parameter while ini
 
 ### Gemini Client:
 
-Everything in `gemini_config` is passed to `genai.Client`, for example `{"http_options": {"timeout": 60000}}`. You can pass model-specific parameters such as `max_output_tokens` as additional kwargs to the `VisionParser` class.
+Everything in `gemini_config` is passed to `genai.Client`, for example `{"http_options": {"timeout": 60000}}`. The timeout is in milliseconds (by default, it's set to 240000). `google-genai` 1.21 to 1.53 ignores it when `aiohttp` is installed, so use another version then. You can pass model-specific parameters such as `max_output_tokens` as additional kwargs to the `VisionParser` class.
 
 ### Mistral Client:
 
@@ -50,4 +50,4 @@ Pass the key as `api_key`, or set the `MISTRAL_API_KEY` environment variable. Ad
 
 ### Indra OCR:
 
-Additional kwargs are passed to `indra_ocr.load`, for example `threads=8`. Pages are drawn at 200 dpi unless you pass your own `page_config`, and are read one at a time even with `enable_concurrency`.
+Additional kwargs are passed to `indra_ocr.load`, for example `threads=8`, or `furniture=False` to leave out headers, footers and page numbers. Pages are drawn at 200 dpi unless you pass your own `page_config`, and are read one at a time even with `enable_concurrency`.

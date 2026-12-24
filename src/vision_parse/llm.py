@@ -218,8 +218,19 @@ class LLM:
 
             try:
                 self._genai = genai
+                options = genai.types.HttpOptions.model_validate(
+                    self.gemini_config.get("http_options") or {}
+                )
+                if options.timeout is None:
+                    # google-genai would wait forever for an answer
+                    options = options.model_copy(update={"timeout": 240_000})
                 self._new_client = partial(
-                    genai.Client, **{"api_key": self.api_key, **self.gemini_config}
+                    genai.Client,
+                    **{
+                        "api_key": self.api_key,
+                        **self.gemini_config,
+                        "http_options": options,
+                    },
                 )
                 self._new_client()
             except Exception as e:
@@ -247,7 +258,11 @@ class LLM:
             variant = "tiny" if self.model_name == "indra-tiny" else "default"
             try:
                 # Downloads the model on the first run
-                self._indra_reader = indra_ocr.load(variant=variant, **self.kwargs)
+                self._indra_reader = indra_ocr.load(
+                    variant=variant,
+                    # By default it leaves out headers and footers
+                    **{"furniture": True, **self.kwargs},
+                )
             except Exception as e:
                 raise LLMError(f"Unable to load {self.model_name}: {str(e)}")
             self._indra_lock = Lock()
@@ -697,6 +712,25 @@ class LLM:
         except Exception as e:
             raise LLMError(f"Mistral Model processing failed: {str(e) or repr(e)}")
 
+    @staticmethod
+    def _cut_page(image: np.ndarray) -> List[np.ndarray]:
+        """Cut a long page into pieces of at most twice its width, between its lines of text."""
+        limit = 2 * max(image.shape[1], 500)
+        pieces = []
+        while len(image) > limit:
+            # Cut the lower half of the piece in the middle of its widest gap
+            rows = image[limit // 2 : limit].astype(np.int16)
+            changes = np.abs(np.diff(rows)).sum(axis=1)
+            edges = np.flatnonzero(
+                np.diff(changes == changes.min(), prepend=0, append=0)
+            )
+            starts, ends = edges[::2], edges[1::2]
+            widest = (ends - starts).argmax()
+            cut = limit // 2 + int(starts[widest] + ends[widest]) // 2
+            pieces.append(image[:cut])
+            image = image[cut:]
+        return [*pieces, image]
+
     def _indra(self, base64_encoded: str) -> str:
         """Read a base64-encoded image with Indra OCR, which runs in this process."""
         try:
@@ -704,7 +738,19 @@ class LLM:
             image = cv2.imdecode(png, cv2.IMREAD_GRAYSCALE)
             # A reader can't be used by two threads at the same time
             with self._indra_lock:
-                return self._indra_reader.ocr(image).markdown or ""
+                text = self._indra_reader.ocr(image).markdown or ""
+                if len(image) > 3 * image.shape[1]:
+                    # Indra looks for text on a small copy of the page. The lines of a long
+                    # receipt or web page can be too small on it, and it then finds next to
+                    # nothing. Cuts can split a table, so they are only used in that case
+                    pieces = [
+                        self._indra_reader.ocr(piece).markdown
+                        for piece in self._cut_page(image)
+                    ]
+                    joined = "\n\n".join(filter(None, pieces))
+                    if len(joined) > 2 * len(text):
+                        text = joined
+            return text
         except Exception as e:
             raise LLMError(f"Indra Model processing failed: {str(e) or repr(e)}")
 

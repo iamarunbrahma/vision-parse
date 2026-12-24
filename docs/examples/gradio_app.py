@@ -1,5 +1,6 @@
 # Needs Gradio 6 (Python 3.10 or later): pip install 'gradio>=6' python-dotenv
 import os
+from multiprocessing import get_context
 import gradio as gr
 from dotenv import load_dotenv
 
@@ -11,6 +12,7 @@ load_dotenv()
 # Constants
 MAX_FILE_SIZE_MB: int = 5
 MAX_FILE_SIZE_BYTES: int = MAX_FILE_SIZE_MB * 1024 * 1024  # 5MB limit
+MAX_SECONDS: int = 600  # Time limit for one PDF
 CSS: str = """
 .gradio-container {
     max-width: 1200px !important;
@@ -23,16 +25,8 @@ CSS: str = """
 """
 
 
-def process_pdf(pdf_file) -> str:
-    """Process the uploaded PDF file using Vision Parse."""
-    if pdf_file is None:
-        return "Please upload a PDF file."
-
-    # Check file size
-    file_size = os.path.getsize(pdf_file.name)
-    if file_size > MAX_FILE_SIZE_BYTES:
-        return f"File size exceeds the limit of {MAX_FILE_SIZE_MB}MB"
-
+def convert(pdf_path: str, sender) -> None:
+    """Convert the PDF file and send back its text, or the error."""
     try:
         # Process the PDF using Vision Parse
         vision_parser = VisionParser(
@@ -43,15 +37,38 @@ def process_pdf(pdf_file) -> str:
             image_mode=None,
             detailed_extraction=False,
         )
-        result = vision_parser.convert_pdf(pdf_file.name)
-
-        # Format results
-        if isinstance(result, list):
-            return "\n\n".join(content.strip() for content in result)
-        return result
-
+        pages = vision_parser.convert_pdf(pdf_path)
+        sender.send("\n\n".join(content.strip() for content in pages))
     except Exception as e:
-        return f"Error processing PDF: {str(e)}"
+        sender.send(f"Error processing PDF: {str(e)}")
+
+
+def process_pdf(pdf_file) -> str:
+    """Process the uploaded PDF file using Vision Parse."""
+    if pdf_file is None:
+        return "Please upload a PDF file."
+
+    # Check file size
+    file_size = os.path.getsize(pdf_file.name)
+    if file_size > MAX_FILE_SIZE_BYTES:
+        return f"File size exceeds the limit of {MAX_FILE_SIZE_MB}MB"
+
+    # A PDF can be made to hang the process that draws it, so each one gets its own
+    context = get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    process = context.Process(target=convert, args=(pdf_file.name, sender))
+    process.start()
+    sender.close()
+    try:
+        if not receiver.poll(MAX_SECONDS):
+            return "Error processing PDF: it took too long"
+        return receiver.recv()
+    except EOFError:
+        return "Error processing PDF: its process stopped, maybe for lack of memory"
+    finally:
+        process.join(1)  # Lets it end by itself
+        process.kill()
+        process.join()
 
 
 def create_demo() -> gr.Interface:

@@ -55,6 +55,32 @@ def test_rotated_page_is_drawn_upright(markdown_parser, tmp_path):
     assert sizes == [(4400, 3400)]
 
 
+@pytest.mark.parametrize(
+    "width, height, drawn",
+    [(612, 792, (880, 1138)), (0.001, 10_000_000, (1, 30_000))],
+)
+def test_large_page_is_drawn_smaller(
+    markdown_parser, tmp_path, monkeypatch, caplog, width, height, drawn
+):
+    """Test that the page size stated in a PDF can't use up the memory."""
+    monkeypatch.setattr("vision_parse.parser.MAX_PAGE_PIXELS", 1_000_000)
+    pdf = pdfium.PdfDocument.new()
+    pdf.new_page(width, height)
+    pdf.save(tmp_path / "large.pdf")
+
+    sizes = []
+
+    async def record_size(base64_encoded, *args):
+        png = io.BytesIO(base64.b64decode(base64_encoded))
+        sizes.append(Image.open(png).size)
+        return ""
+
+    markdown_parser.llm.generate_markdown = record_size
+    markdown_parser.convert_pdf(tmp_path / "large.pdf")
+    assert sizes == [drawn]
+    assert "Page 1 is too large" in caplog.text
+
+
 def test_picture_links_without_detailed_extraction(tmp_path, monkeypatch):
     """Test that image_mode works in simple mode and finds each picture stored in the PDF."""
     monkeypatch.chdir(tmp_path)
@@ -271,6 +297,7 @@ async def test_parser_with_base64_image_mode(mock_tqdm, mock_async_client, pdf_p
         mock_bitmap.close = MagicMock()
         mock_page.render.return_value = mock_bitmap
         mock_page.get_rotation.return_value = 0
+        mock_page.get_size.return_value = (612, 792)
         mock_doc.__len__.return_value = 1
         mock_doc.get_page.return_value = mock_page
         mock_open.return_value = mock_doc
@@ -341,6 +368,7 @@ async def test_parser_with_concurrent_processing(
         mock_bitmap.close = MagicMock()
         mock_page.render.return_value = mock_bitmap
         mock_page.get_rotation.return_value = 0
+        mock_page.get_size.return_value = (612, 792)
         mock_doc.__len__.return_value = 2
         mock_doc.get_page.return_value = mock_page
         mock_open.return_value = mock_doc
