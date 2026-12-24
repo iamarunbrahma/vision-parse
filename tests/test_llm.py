@@ -520,6 +520,29 @@ async def test_gemini_empty_page(mock_client):
             await llm.generate_markdown("", None, 0)
 
 
+@pytest.mark.parametrize(
+    "http_options, timeout",
+    [
+        (None, 240_000),
+        ({"timeout": 60_000}, 60_000),
+        (types.HttpOptions(api_version="v1"), 240_000),
+    ],
+)
+@patch("google.genai.Client")
+def test_gemini_timeout(mock_client, http_options, timeout):
+    """Test that Gemini has a time limit, as google-genai would wait forever."""
+    make_llm(
+        model_name="gemini-3.5-flash-lite",
+        api_key="test-key",
+        gemini_config={"http_options": http_options} if http_options else None,
+    )
+    used = mock_client.call_args.kwargs["http_options"]
+    assert used.timeout == timeout
+    if isinstance(http_options, types.HttpOptions):
+        assert used.api_version == "v1"
+        assert http_options.timeout is None  # The user's own object stays as it was
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "model_name, variant", [("indra-tiny", "tiny"), ("indra-ocr", "default")]
@@ -535,7 +558,7 @@ async def test_indra_generate_markdown(monkeypatch, caplog, model_name, variant)
 
     result = await llm.generate_markdown(base64.b64encode(page).decode(), None, 0)
     assert result == "# Title"
-    indra.load.assert_called_once_with(variant=variant, threads=2)
+    indra.load.assert_called_once_with(variant=variant, furniture=True, threads=2)
     (image,) = indra.load.return_value.ocr.call_args.args
     assert image.shape == (20, 10)
 
@@ -561,6 +584,42 @@ def test_indra_warns_about_settings_for_other_models(monkeypatch, caplog):
     monkeypatch.setitem(sys.modules, "indra_ocr", MagicMock())
     make_llm(model_name="indra-tiny", ollama_config={"OLLAMA_KEEP_ALIVE": 0})
     assert "Set `model_name`" in caplog.text
+
+
+def test_long_page_is_cut_between_its_lines():
+    page = np.full((5000, 600), 255, np.uint8)
+    for top in range(20, 4960, 40):
+        page[top : top + 30, 50:550:7] = 0
+    page[1000:1100] = 255  # The widest gap in the first piece
+
+    pieces = LLM._cut_page(page)
+    assert np.array_equal(np.concatenate(pieces), page)
+    assert max(map(len, pieces)) <= 1200
+    assert 1000 < len(pieces[0]) < 1100
+    assert all((piece[[0, -1]] == 255).all() for piece in pieces)
+
+
+@pytest.mark.parametrize(
+    "whole, expected",
+    [("", "piece\n\npiece\n\npiece"), ("the whole long page", "the whole long page")],
+)
+def test_long_page_that_indra_misses_is_read_in_pieces(monkeypatch, whole, expected):
+    """Test that a long receipt or web page does not come back empty."""
+    indra = MagicMock()
+    indra.load.return_value.ocr.side_effect = lambda image: MagicMock(
+        markdown=whole if len(image) == 2500 else "piece"
+    )
+    monkeypatch.setitem(sys.modules, "indra_ocr", indra)
+    page = cv2.imencode(".png", np.full((2500, 600), 255, np.uint8))[1]
+    llm = make_llm(model_name="indra-tiny")
+    assert llm._indra(base64.b64encode(page).decode()) == expected
+
+
+def test_indra_headers_and_footers_can_be_left_out(monkeypatch):
+    indra = MagicMock()
+    monkeypatch.setitem(sys.modules, "indra_ocr", indra)
+    make_llm(model_name="indra-tiny", furniture=False)
+    indra.load.assert_called_once_with(variant="tiny", furniture=False)
 
 
 def test_indra_not_installed(monkeypatch):

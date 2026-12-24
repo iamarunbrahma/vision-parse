@@ -215,6 +215,41 @@ parser = VisionParser(
 
 If a page fails, `convert_pdf` raises a `VisionParserError`. The pages converted before it are in its `converted_pages`.
 
+### PDFs From People You Don't Trust
+
+A small PDF can be made to keep the program that draws the pages busy for hours, or to fill the memory. That blocks every other conversion in the same process, and a time limit around `convert_pdf` does not stop it. If your app accepts uploads, convert each PDF in its own process and stop that process when it takes too long:
+
+```python
+from multiprocessing import get_context
+from vision_parse import VisionParser
+
+
+def convert(pdf_path, sender):
+    sender.send(VisionParser().convert_pdf(pdf_path))
+
+
+def convert_upload(pdf_path, seconds=120):
+    context = get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    process = context.Process(target=convert, args=(pdf_path, sender))
+    process.start()
+    sender.close()
+    try:
+        if not receiver.poll(seconds):
+            raise TimeoutError("The PDF took too long")
+        return receiver.recv()  # EOFError if the process failed or ran out of memory
+    finally:
+        process.join(1)  # Lets it end by itself
+        process.kill()
+        process.join()
+
+
+if __name__ == "__main__":
+    markdown_pages = convert_upload("upload.pdf")
+```
+
+Limit the memory as well, for example by running your app in a container with `docker run --memory 4g`.
+
 ## ✅ Supported Models
 
 This package supports the following Vision LLM models:
