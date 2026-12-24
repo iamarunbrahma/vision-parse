@@ -1,9 +1,12 @@
-{% autoescape true %}
-
 Your task is to analyze the given image and extract textual content in markdown format.
 
 {% if confidence_score_text is defined and confidence_score_text|float > 0.6 %}
-- Compare if the extracted text matches with the image content:\n\n```markdown\n{{ extracted_text|escape|trim }}\n```\n\n
+- Compare if the extracted text matches with the image content:
+
+```markdown
+{{ extracted_text|trim }}
+```
+
 - Strictly do not change any content in the original extracted text while applying markdown formatting and do not repeat the extracted text.
 {% else %}
 - Analyze this image carefully and extract all the content from the provided image in markdown format.
@@ -14,6 +17,8 @@ Your task is to analyze the given image and extract textual content in markdown 
 {% if tables_detected is defined and tables_detected|string == "Yes" %}
 - If tables are detected, preserve the tabular structure in markdown format using | for columns and - for the header row separator.
 - Ensure that the cell values are properly aligned within the table columns and the tabular data is not distorted.
+- Give every row, including the header rows, the same number of columns. Repeat a heading that spans several columns in each of them.
+- Leave out the dotted lines that join a label to its value.
 - Maintain the original positioning of the table within the scanned document. Strictly do not include any additional explanations or comments.
 {% endif %}
 
@@ -23,6 +28,8 @@ Your task is to analyze the given image and extract textual content in markdown 
 - Strictly ensure that the LaTeX formatting is valid. Strictly do not include any additional explanations or comments.
 {% endif %}
 
+- For charts and figures, write their title and caption. If the values are printed beside the bars or points, write them as a table of label and value. Otherwise write only the printed labels and never guess values. Never redraw a chart as SVG or HTML.
+- Never make up a link address that is not printed on the page.
 - Strictly preserve markdown text formatting if present such as horizontal lines, header levels, footers, bullet points, links/urls, or other markdown elements.
 - Strictly, do not omit any textual content from the markdown formatted extracted text.
 - Strictly do not include any additional explanations or comments in the markdown formatted extracted text.
@@ -31,5 +38,3 @@ Your task is to analyze the given image and extract textual content in markdown 
 {% if custom_prompt is defined and custom_prompt is not none %}
 {{ custom_prompt|string }}
 {% endif %}
-
-{% endautoescape %}

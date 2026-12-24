@@ -1,12 +1,20 @@
 import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
+import base64
+import io
 import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
+import pypdfium2 as pdfium
+from PIL import Image
 from vision_parse import (
     VisionParserError,
     UnsupportedFileError,
     VisionParser,
     PDFPageConfig,
 )
+
+QWEN = "qwen3.5:2b-q4_K_M"
 
 
 def test_convert_pdf_nonexistent_file(markdown_parser):
@@ -27,13 +35,118 @@ def test_convert_pdf_invalid_file(markdown_parser, tmp_path):
     assert "File is not a PDF" in str(exc_info.value)
 
 
-def test_calculate_scale_and_rotation(markdown_parser, pdf_document):
-    """Test the scale and rotation calculation for PDF page transformation."""
-    page = pdf_document.get_page(0)
-    scale, rotation = markdown_parser._calculate_scale_and_rotation(page)
-    expected_zoom = markdown_parser.page_config.dpi / 72 * 2
-    assert scale == expected_zoom
-    assert isinstance(rotation, int)
+def test_rotated_page_is_drawn_upright(markdown_parser, tmp_path):
+    """Test that a page stored with a rotation is turned once and drawn at the given DPI."""
+    pdf = pdfium.PdfDocument.new()
+    pdf.new_page(612, 792).set_rotation(90)
+    pdf.save(tmp_path / "rotated.pdf")
+
+    sizes = []
+
+    async def record_size(base64_encoded, *args):
+        png = io.BytesIO(base64.b64decode(base64_encoded))
+        sizes.append(Image.open(png).size)
+        return ""
+
+    markdown_parser.llm.generate_markdown = record_size
+    markdown_parser.convert_pdf(tmp_path / "rotated.pdf")
+    assert sizes == [(4400, 3400)]
+
+
+def test_picture_links_without_detailed_extraction(tmp_path, monkeypatch):
+    """Test that image_mode works in simple mode and finds each picture stored in the PDF."""
+    monkeypatch.chdir(tmp_path)
+    pdf = pdfium.PdfDocument.new()
+    page = pdf.new_page(612, 792)
+    for left in (330, 60):
+        picture = pdfium.PdfImage.new(pdf)
+        picture.set_bitmap(
+            pdfium.PdfBitmap.from_pil(Image.effect_noise((200, 100), 60).convert("RGB"))
+        )
+        picture.set_matrix(pdfium.PdfMatrix().scale(200, 100).translate(left, 500))
+        page.insert_obj(picture)
+    page.gen_content()
+    pdf.save("pictures.pdf")
+
+    pages = VisionParser(model_name=QWEN, image_mode="url").convert_pdf("pictures.pdf")
+
+    assert pages[0].endswith(
+        "![image_1_1.png](image_1_1.png)\n\n![image_1_2.png](image_1_2.png)"
+    )
+    width, height = Image.open("image_1_1.png").size
+    assert abs(width - 200 * 400 / 72) < 3 and abs(height - 100 * 400 / 72) < 3
+
+
+# A page with a filled-in form field that draws a black box
+FORM_PDF = b"""%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R]>>>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[4 0 R]>> endobj
+4 0 obj <</Type/Annot/Subtype/Widget/FT/Tx/T(name)/V(Jo)/Rect[50 50 150 150]/F 4/AP<</N 5 0 R>>>> endobj
+5 0 obj <</Type/XObject/Subtype/Form/BBox[0 0 100 100]/Length 18>> stream
+0 0 100 100 re f
+endstream endobj
+trailer <</Root 1 0 R>>
+"""
+
+
+@pytest.mark.parametrize("include_annotations, darkest", [(True, 0), (False, 255)])
+def test_filled_form_fields_are_drawn(tmp_path, include_annotations, darkest):
+    """Test that what was filled into a form reaches the model."""
+    (tmp_path / "form.pdf").write_bytes(FORM_PDF)
+    parser = VisionParser(
+        page_config=PDFPageConfig(include_annotations=include_annotations),
+        model_name=QWEN,
+    )
+    pages = []
+
+    async def record_page(base64_encoded, *args):
+        pages.append(Image.open(io.BytesIO(base64.b64decode(base64_encoded))))
+        return ""
+
+    parser.llm.generate_markdown = record_page
+    parser.convert_pdf(tmp_path / "form.pdf")
+    assert pages[0].convert("L").getextrema()[0] == darkest
+
+
+@pytest.fixture
+def four_pages(tmp_path):
+    pdf = pdfium.PdfDocument.new()
+    for _ in range(4):
+        pdf.new_page(200, 200)
+    pdf.save(tmp_path / "four_pages.pdf")
+    return tmp_path / "four_pages.pdf"
+
+
+@pytest.mark.parametrize("enable_concurrency", [True, False])
+def test_one_parser_in_several_threads(four_pages, enable_concurrency):
+    """Test that threads can share a parser. PDFium crashes if they enter it together."""
+    parser = VisionParser(
+        page_config=PDFPageConfig(dpi=36),
+        model_name=QWEN,
+        enable_concurrency=enable_concurrency,
+    )
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(parser.convert_pdf, [four_pages] * 12))
+    assert results == [["# Test Header\n\nTest content"] * 4] * 12
+
+
+@pytest.mark.parametrize("enable_concurrency", [True, False])
+def test_failed_page_keeps_the_pages_before_it(four_pages, enable_concurrency):
+    parser = VisionParser(
+        model_name=QWEN, enable_concurrency=enable_concurrency, num_workers=4
+    )
+
+    async def fail_on_page_3(base64_encoded, page_image, page_number, boxes):
+        if page_number == 2:
+            raise ValueError("no answer")
+        return f"Page {page_number + 1}"
+
+    parser.llm.generate_markdown = fail_on_page_3
+    with pytest.raises(VisionParserError) as exc_info:
+        parser.convert_pdf(four_pages)
+    assert str(exc_info.value) == "Failed to convert page 3: no answer"
+    assert exc_info.value.converted_pages == ["Page 1", "Page 2"]
 
 
 def test_convert_pdf_integration(markdown_parser, pdf_path):
@@ -206,9 +319,7 @@ def test_parser_with_custom_page_config():
     """Test parser initialization with custom page configuration."""
     custom_config = PDFPageConfig(
         dpi=600,
-        color_space="GRAY",
         include_annotations=False,
-        preserve_transparency=True,
     )
     parser = VisionParser(
         page_config=custom_config,
@@ -217,9 +328,7 @@ def test_parser_with_custom_page_config():
         top_p=0.7,
     )
     assert parser.page_config.dpi == 600
-    assert parser.page_config.color_space == "GRAY"
     assert not parser.page_config.include_annotations
-    assert parser.page_config.preserve_transparency
 
 
 def test_parser_with_ollama_config():
@@ -247,3 +356,18 @@ def test_parser_custom_num_workers():
     )
     assert parser.num_workers == custom_num_workers
     assert parser.llm.num_workers == custom_num_workers
+
+
+def test_parser_rejects_zero_workers():
+    with pytest.raises(ValueError, match="num_workers"):
+        VisionParser(model_name=QWEN, enable_concurrency=True, num_workers=0)
+    VisionParser(model_name=QWEN, num_workers=0)
+
+
+def test_default_model(monkeypatch):
+    """Test that plain VisionParser() uses indra-tiny, at the 200 dpi it is made for."""
+    monkeypatch.setitem(sys.modules, "indra_ocr", MagicMock())
+    parser = VisionParser()
+    assert parser.llm.model_name == "indra-tiny"
+    assert parser.page_config.dpi == 200
+    assert VisionParser(page_config=PDFPageConfig(dpi=300)).page_config.dpi == 300

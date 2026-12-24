@@ -1,9 +1,11 @@
-from typing import Dict
+from typing import Dict, Optional
 
 SUPPORTED_MODELS: Dict[str, str] = {
     "qwen3.5:2b-q4_K_M": "ollama",
     "qwen3.5:4b-q4_K_M": "ollama",
     "glm-ocr": "ollama",
+    "deepseek-ocr": "ollama",
+    "deepseek-ocr:3b": "ollama",
     "gemma4:e4b": "ollama",
     "gpt-6-luna": "openai",
     "gpt-6.1-terra": "openai",
@@ -12,15 +14,29 @@ SUPPORTED_MODELS: Dict[str, str] = {
     "gpt-4o-mini": "openai",
     "gemini-3.5-flash-lite": "gemini",
     "gemini-3.6-flash": "gemini",
+    "mistral-ocr-latest": "mistral",
+    "indra-tiny": "indra",
+    "indra-ocr": "indra",
+}
+
+# Models made only for OCR, with the prompt they were trained on. They can't follow
+# the general prompt or describe a page as JSON first. Mistral's and Indra's take no prompt.
+# DeepSeek's other prompt asks for HTML tables, but Ollama drops their <td> and <tr>.
+OCR_PROMPTS: Dict[str, str] = {
+    "deepseek-ocr": "Free OCR.",
+    "glm-ocr": "Text Recognition:",
+    "mistral-ocr-latest": "",
+    "indra-tiny": "",
+    "indra-ocr": "",
 }
 
 
-def discover_ollama_vision_models() -> Dict[str, str]:
+def discover_ollama_vision_models(host: Optional[str] = None) -> Dict[str, str]:
     try:
         import ollama
         from .model_detector import ModelDetector
 
-        client = ollama.Client()
+        client = ollama.Client(host=host, trust_env=False)
         detector = ModelDetector(client)
         vision_models = detector.get_vision_models()
 
