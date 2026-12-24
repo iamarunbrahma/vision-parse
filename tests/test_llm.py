@@ -611,6 +611,22 @@ def test_printed_bullets_become_lists():
     assert LLM._mark_bullets(text) == (
         "1. Uses\n   - Drug discovery\n- IBM\n- D-Wave\n•\n5 • 6"
     )
+    # A masked card number
+    assert LLM._mark_bullets("•••• 1234\n• • •") == "•••• 1234\n• • •"
+
+
+def test_several_markdown_blocks_lose_their_fences():
+    text = "```markdown\n# A\n```\n\n```markdown\n| b |\n```"
+    assert LLM._strip_code_fence(text) == "# A\n\n| b |"
+    text = "```markdown\n# A\n```\n\n```python\nx=1\n```"
+    assert LLM._strip_code_fence(text) == "# A\n\n```python\nx=1\n```"
+
+
+def test_indra_warns_about_settings_for_other_models(monkeypatch, caplog):
+    """Test that callers who relied on the old Ollama default are told about it."""
+    monkeypatch.setitem(sys.modules, "indra_ocr", MagicMock())
+    make_llm(model_name="indra-tiny", ollama_config={"OLLAMA_KEEP_ALIVE": 0})
+    assert "Set `model_name`" in caplog.text
 
 
 def test_indra_not_installed(monkeypatch):

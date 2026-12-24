@@ -240,6 +240,12 @@ class LLM:
                     "Indra OCR is not installed. Please install it using pip install indra-ocr (needs Python 3.10 to 3.14), or choose another `model_name`."
                 )
 
+            if self.ollama_config or self.openai_config or self.gemini_config:
+                _logger.warning(
+                    "%s ignores the Ollama, OpenAI and Gemini settings. Set `model_name` to use another model",
+                    self.model_name,
+                )
+
             variant = "tiny" if self.model_name == "indra-tiny" else "default"
             try:
                 # Downloads the model on the first run
@@ -420,7 +426,7 @@ class LLM:
     @staticmethod
     def _mark_bullets(text: str) -> str:
         """Turn printed bullets into markdown lists, which otherwise run together."""
-        text = re.sub(r"(?m)^([ \t]*)• *(?=\S)", r"\1- ", text)
+        text = re.sub(r"(?m)^([ \t]*)• *(?=[^\s•])", r"\1- ", text)
         # Three spaces put these under both "- " and "1. "
         return re.sub(r"(?m)^[ \t]*◦ *(?=\S)", "   - ", text)
 
@@ -445,10 +451,15 @@ class LLM:
         whole = re.fullmatch(
             r"\s*```(markdown|md)?[ \t]*\n(.*?)\n?```\s*", text, flags=re.DOTALL
         )
-        # Other fences inside belong to the page, so only a "markdown" fence can go round them
+        # Other fences inside belong to the page, so only a "markdown" fence can go round them.
+        # A closing fence names no language, so one that does starts a second block.
         if whole:
-            inner_fences = whole.group(2).count("```")
-            if inner_fences == 0 or (whole.group(1) and inner_fences % 2 == 0):
+            inner_fences = re.findall(r"```(\w*)", whole.group(2))
+            if not inner_fences or (
+                whole.group(1)
+                and len(inner_fences) % 2 == 0
+                and not any(inner_fences[1::2])
+            ):
                 return whole.group(2)
 
         return re.sub(

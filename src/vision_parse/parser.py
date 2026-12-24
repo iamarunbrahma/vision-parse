@@ -104,10 +104,12 @@ class VisionParser:
             self.page_config = PDFPageConfig(dpi=200)
 
     def _draw_page(
-        self, pdf_document: pdfium.PdfDocument, page_number: int
+        self, pdf_document: pdfium.PdfDocument, page_number: int, stop: Event
     ) -> Tuple[str, Optional[np.ndarray], Optional[List[Tuple[int, int, int, int]]]]:
         """Draw a page as base64-encoded PNG, and as an array with its picture boxes for image_mode."""
         with _PDFIUM_LOCK:
+            if stop.is_set():
+                raise VisionParserError("The conversion was interrupted")
             page = pdf_document.get_page(page_number)
             bitmap = None
             try:
@@ -137,12 +139,12 @@ class VisionParser:
                 page.close()
 
     async def _convert_page(
-        self, pdf_document: pdfium.PdfDocument, page_number: int
+        self, pdf_document: pdfium.PdfDocument, page_number: int, stop: Event
     ) -> str:
         """Convert a single PDF page into base64-encoded PNG and extract markdown formatted text."""
         try:
             base64_encoded, page_image, picture_boxes = self._draw_page(
-                pdf_document, page_number
+                pdf_document, page_number, stop
             )
             return await self.llm.generate_markdown(
                 base64_encoded, page_image, page_number, picture_boxes
@@ -175,7 +177,10 @@ class VisionParser:
                         break
                     batch = range(start, min(start + batch_size, total_pages))
                     results = await asyncio.gather(
-                        *(self._convert_page(pdf_document, number) for number in batch),
+                        *(
+                            self._convert_page(pdf_document, number, stop)
+                            for number in batch
+                        ),
                         return_exceptions=True,
                     )
                     for page in results:
@@ -215,6 +220,11 @@ class VisionParser:
         Thread(target=run, daemon=True).start()
         try:
             return result.result()
+        except KeyboardInterrupt:
+            # Leaving Python while PDFium draws a page crashes, so wait for that page
+            stop.set()
+            with _PDFIUM_LOCK:
+                raise
         except VisionParserError:
             raise
         except Exception as e:

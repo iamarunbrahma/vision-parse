@@ -4,7 +4,7 @@ import numpy as np
 import cv2
 import base64
 from ctypes import c_int
-from typing import List, Tuple, Literal, ClassVar, Optional
+from typing import Iterable, List, Tuple, Literal, ClassVar, Optional
 from dataclasses import dataclass
 from threading import Lock
 import logging
@@ -23,6 +23,12 @@ def get_picture_boxes(
     boxes = set()
     # Embedded figures, such as the plots in LaTeX papers, are stored as forms
     kinds = [pdfium_c.FPDF_PAGEOBJ_IMAGE, pdfium_c.FPDF_PAGEOBJ_FORM]
+    drawings = [
+        pdfium_c.FPDF_PAGEOBJ_IMAGE,
+        pdfium_c.FPDF_PAGEOBJ_PATH,
+        pdfium_c.FPDF_PAGEOBJ_SHADING,
+    ]
+    page_has_text = any(page.get_objects([pdfium_c.FPDF_PAGEOBJ_TEXT], max_depth=1))
     for obj in page.get_objects(filter=kinds, max_depth=1):
         # pypdfium2 4 calls it get_pos
         get_bounds = getattr(obj, "get_bounds", None) or obj.get_pos
@@ -41,8 +47,37 @@ def get_picture_boxes(
             )
         # The corners change places on a rotated page
         (x1, x2), (y1, y2) = (sorted(values) for values in zip(*corners))
-        boxes.add((x1, y1, x2 - x1, y2 - y1))
-    return list(boxes)
+        width, height = x2 - x1, y2 - y1
+        if obj.type == pdfium_c.FPDF_PAGEOBJ_FORM:
+            # A form can also be a text stamp, or hold the whole page in stamped files
+            has_drawing = any(page.get_objects(drawings, max_depth=15, form=obj))
+            large = width * height > bitmap.width * bitmap.height / 2
+            if not has_drawing or (large and not page_has_text):
+                continue
+        boxes.add((x1, y1, width, height))
+    return _join_tiles(boxes)
+
+
+def _join_tiles(
+    boxes: Iterable[Tuple[int, int, int, int]],
+) -> List[Tuple[int, int, int, int]]:
+    """Join the strips or tiles that one scan or photo can be stored as."""
+    boxes = [list(box) for box in boxes]
+    # First down each column, then across
+    for side, along in ((0, 1), (1, 0)):
+        joined = []
+        for box in sorted(boxes, key=lambda b: (b[side], b[side + 2], b[along])):
+            last = joined[-1] if joined else None
+            if (
+                last
+                and (last[side], last[side + 2]) == (box[side], box[side + 2])
+                and abs(last[along] + last[along + 2] - box[along]) <= 2
+            ):
+                last[along + 2] = box[along] + box[along + 2] - last[along]
+            else:
+                joined.append(box)
+        boxes = joined
+    return [tuple(box) for box in boxes]
 
 
 @dataclass

@@ -14,7 +14,7 @@ from vision_parse import (
     VisionParser,
     PDFPageConfig,
 )
-from vision_parse.utils import ImageData
+from vision_parse.utils import ImageData, _join_tiles, get_picture_boxes
 
 QWEN = "qwen3.5:2b-q4_K_M"
 
@@ -77,6 +77,40 @@ def test_picture_links_without_detailed_extraction(tmp_path, monkeypatch):
     )
     width, height = Image.open("image_1_1.png").size
     assert abs(width - 200 * 400 / 72) < 3 and abs(height - 100 * 400 / 72) < 3
+
+
+def test_tiles_of_one_picture_are_joined():
+    """Test that a scan stored in pieces gives one box, and pictures apart stay apart."""
+    tiles = [(x, y, 100, 50) for x in (10, 110, 210) for y in (20, 70, 121)]
+    assert _join_tiles(tiles + [(10, 400, 100, 50)]) == [
+        (10, 20, 300, 151),
+        (10, 400, 100, 50),
+    ]
+
+
+def test_form_around_the_whole_page_is_no_picture():
+    """Test that a stamped page, which is one large form, is not taken for a picture."""
+    inner = pdfium.PdfDocument.new()
+    page = inner.new_page(400, 400)
+    noise = Image.effect_noise((64, 64), 60).convert("RGB")
+    for left, bottom in ((10, 10), (290, 290)):
+        picture = pdfium.PdfImage.new(inner)
+        picture.set_bitmap(pdfium.PdfBitmap.from_pil(noise))
+        picture.set_matrix(pdfium.PdfMatrix().scale(100, 100).translate(left, bottom))
+        page.insert_obj(picture)
+    page.gen_content()
+
+    pdf = pdfium.PdfDocument.new()
+    whole, part = pdf.new_page(400, 400), pdf.new_page(400, 400)
+    form = inner.page_as_xobject(0, pdf)
+    whole.insert_obj(form.as_pageobject())
+    small = form.as_pageobject()
+    small.set_matrix(pdfium.PdfMatrix().scale(0.5, 0.5))
+    part.insert_obj(small)
+    for page in (whole, part):
+        page.gen_content()
+    assert get_picture_boxes(whole, whole.render()) == []
+    assert len(get_picture_boxes(part, part.render())) == 1
 
 
 def test_overlapping_pictures_are_limited(tmp_path, monkeypatch):

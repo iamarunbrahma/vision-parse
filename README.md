@@ -30,6 +30,7 @@ Vision Parse harnesses the power of Vision Language Models to revolutionize docu
 ### Prerequisites
 
 - 🐍 Python >= 3.9 (the default model needs Python 3.10 to 3.14, and up to 3.13 on Intel Macs)
+- 🍎 On a Mac, Python 3.13 needs macOS 13 or later, and Python 3.14 needs macOS 14 or later
 - 🖥️ Ollama (if you want to use its local models)
 - 🤖 API Key for OpenAI, Google Gemini or Mistral (if you want to use their models)
 
@@ -208,9 +209,9 @@ This package supports the following Vision LLM models:
 | mistral-ocr-latest | Mistral | Made for OCR, priced per page |
 | qwen3.5:2b-q4_K_M | Ollama | Good for equations and headings, but can fail on forms and dense tables, 1.9 GB download |
 | qwen3.5:4b-q4_K_M | Ollama | More accurate than the 2B model but slower, 3.3 GB download |
-| glm-ocr | Ollama | 0.9B model made for OCR, reads text and numbers well, but leaves out heading marks and sometimes a box or a table's headings |
+| glm-ocr | Ollama | 0.9B model made for OCR, reads text and numbers well, but leaves out heading marks and sometimes a box or a table's headings, 2.7 GB download |
 | deepseek-ocr | Ollama | 3B model made for OCR, good for text and equations, unreliable on tables and forms, 6.7 GB download |
-| gemma4:e4b | Ollama | Good for plain text, weaker on tables with empty cells |
+| gemma4:e4b | Ollama | Good for plain text, weaker on tables with empty cells, 6.6 to 9.5 GB download |
 
 You can also use any other vision model you have pulled into Ollama.
 

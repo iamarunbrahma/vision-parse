@@ -1,3 +1,4 @@
+# Needs Gradio 6 (Python 3.10 or later): pip install 'gradio>=6' python-dotenv
 import os
 import gradio as gr
 from dotenv import load_dotenv

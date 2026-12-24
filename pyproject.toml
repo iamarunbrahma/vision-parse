@@ -61,13 +61,13 @@ dev = [
     "twine>=6.0.1",
 ]
 gemini = [
-    "google-genai>=0.2.0",
+    "google-genai>=1.0.0",
 ]
 openai = [
     "openai==1.59.8",
 ]
 all = [
-    "google-genai>=0.2.0",
+    "google-genai>=1.0.0",
     "openai==1.59.8",
 ]
 
@@ -86,6 +86,7 @@ include = [
 
 [tool.hatch.version]
 source = "vcs"
+fallback-version = "0.0.0"  # For a copy without git, such as a ZIP from GitHub
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F"]
