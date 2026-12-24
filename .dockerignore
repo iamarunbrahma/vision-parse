@@ -1,0 +1,4 @@
+# Keys and the local Python environment stay out of the image
+.env
+.env.*
+.venv
