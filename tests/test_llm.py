@@ -418,6 +418,45 @@ async def test_custom_prompt_in_detailed_extraction(mock_ollama_client):
 
 
 @pytest.mark.asyncio
+async def test_picture_link_made_up_by_the_model_is_left_out(mock_ollama_client):
+    """Test that a picture link the model invents is dropped, and other links stay."""
+    chat = mock_ollama_client.return_value.chat
+    made_up = "![Figure 1](https://i.imgur.com/placeholder.png)"
+    answer = (
+        f"See [the data](https://example.org/data).\n\n{made_up}\n\n*Figure 1. Rain.*"
+    )
+    chat.return_value = {"message": {"content": answer}}
+
+    for image_mode in (None, "url"):
+        llm = make_llm(image_mode=image_mode)
+        assert await llm.generate_markdown("", None, 0) == (
+            "See [the data](https://example.org/data).\n\n*Figure 1. Rain.*"
+        )
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ('A\n![a [b]](https://x.test/p_(1).png "t")\nB', "A\nB"),
+        ("A\n![two\nlines](<https://x.test/p q.png>)\nB", "A\nB"),
+        ('A\n<IMG SRC="//x.test/p.png" alt="a">\nB', "A\nB"),
+        ("![a ![b](https://x.test/p.png)](data:image/png;base64,AAAA)", ""),
+        # Text in code marks is shown as written, so it stays
+        (
+            "A `![a](b.png)` B\n```html\n<img src=c.png>\n```\n![a](b.png)",
+            "A `![a](b.png)` B\n```html\n<img src=c.png>\n```\n",
+        ),
+        # These load nothing or are not pictures, so they stay as they are
+        ("![a](data:image/png;base64,AAAA)", None),
+        ("let v = vec![1, 2];\n\n[1]: https://example.org", None),
+        ("if ![ -f a ]; then b (c); fi and [d](https://example.org)", None),
+    ],
+)
+def test_drop_model_pictures(text, expected):
+    assert LLM._drop_model_pictures(text) == (text if expected is None else expected)
+
+
+@pytest.mark.asyncio
 async def test_cut_answer_logs_a_warning(mock_ollama_client, caplog):
     chat = mock_ollama_client.return_value.chat
     chat.return_value = {"message": {"content": "Half a"}, "done_reason": "length"}
