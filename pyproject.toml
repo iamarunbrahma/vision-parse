@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "vision-parse"
 dynamic = ["version"]
-description = "Parse PDF documents into markdown formatted content using Vision LLMs"
+description = "Convert PDF documents into markdown using local OCR engines and Vision LLMs"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
@@ -30,6 +30,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
     # The upper limits keep out major versions that were not tested yet
@@ -49,6 +50,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/iamarunbrahma/vision-parse"
+Documentation = "https://vision-parse.arunbrahma.com/"
 Repository = "https://github.com/iamarunbrahma/vision-parse.git"
 
 [project.optional-dependencies]

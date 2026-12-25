@@ -1,11 +1,11 @@
 ---
 title: "Quickstart"
-description: "Install Vision Parse and convert your first PDF to markdown in under two minutes."
+description: "Install Vision Parse and convert a PDF to markdown."
 ---
 
 ## Prerequisites
 
-- Python 3.9 or newer (`indra-tiny` and `indra-ocr` require Python 3.10 to 3.14, and up to 3.13 on Intel Macs)
+- Python 3.9 to 3.14 (`indra-tiny` and `indra-ocr` require Python 3.10 to 3.14, and up to 3.13 on Intel Macs)
 - On macOS, Python 3.13 needs macOS 13 or later, and Python 3.14 needs macOS 14 or later
 - [Ollama](/ollama_setup) if you plan to run local Ollama vision models or `paddleocr-vl`
 - An API key if you plan to use OpenAI, Azure OpenAI, Google Gemini, or Mistral OCR
@@ -52,7 +52,7 @@ for i, text in enumerate(pages, start=1):
     print(f"--- Page {i} ---\n{text}")
 ```
 
-Using `with VisionParser() as parser:` closes open HTTP pools, frees loaded local OCR models, and evicts Ollama models from RAM/VRAM when the block exits.
+Exiting the `with` block closes open HTTP pools, frees loaded local OCR models, and evicts Ollama models from RAM/VRAM.
 
 ## Switch to another provider
 
@@ -94,18 +94,19 @@ with VisionParser(
 ```python Local Ollama
 from vision_parse import VisionParser
 
-parser = VisionParser(
+with VisionParser(
     model_name="qwen3.5:2b-q4_K_M",
     temperature=0.4,
     top_p=0.5,
-)
-pages = parser.convert_pdf("paper.pdf")
-parser.unload()  # Evicts the model from Ollama RAM/VRAM immediately
+) as parser:
+    pages = parser.convert_pdf("paper.pdf")
+# Exiting the with block calls unload() and evicts the model from Ollama RAM/VRAM
 ```
 
 ```python PaddleOCR-VL
 from vision_parse import VisionParser
 
+# Requires pip install 'vision-parse[paddle]' and Ollama running
 with VisionParser(model_name="paddleocr-vl") as parser:
     pages = parser.convert_pdf("research_paper.pdf")
 ```

@@ -17,7 +17,7 @@ Pass these keys in `ollama_config`:
 
 `paddleocr-vl` reads only `OLLAMA_HOST` from `ollama_config`.
 
-Model parameters from the [Ollama Modelfile documentation](https://github.com/ollama/ollama/blob/main/docs/modelfile.md#valid-parameters-and-values) can be passed as extra keyword arguments to `VisionParser`, such as `num_ctx=16384` (default `8192`), `num_gpu`, or `num_thread`.
+Model parameters from the [Ollama Modelfile documentation](https://docs.ollama.com/modelfile#valid-parameters-and-values) can be passed as extra keyword arguments to `VisionParser`, such as `num_ctx=16384` (default `8192`), `num_gpu`, or `num_thread`. OCR-only Ollama models (`glm-ocr`, `deepseek-ocr`, `deepseek-ocr:3b`) ignore `temperature` and `top_p` and keep Ollama's built-in temperature 0.
 
 `OLLAMA_NUM_PARALLEL` is configured on the Ollama server when you start it:
 
@@ -27,7 +27,7 @@ OLLAMA_NUM_PARALLEL=4 ollama serve
 
 ## OpenAI
 
-Pass these keys in `openai_config`:
+Pass your API key as `api_key` or set the `OPENAI_API_KEY` environment variable. Pass these keys in `openai_config`:
 
 | Key | Description |
 |:---|:---|
@@ -36,7 +36,7 @@ Pass these keys in `openai_config`:
 | `OPENAI_TIMEOUT` | Request timeout in seconds (default: `240.0`) |
 | `OPENAI_DEFAULT_HEADERS` | Extra HTTP headers sent on each request (default: `None`) |
 
-Additional keyword arguments (such as `max_completion_tokens`) pass through to the [OpenAI Chat Completions API](https://platform.openai.com/docs/api-reference/chat/create). For `gpt-6*` models, Vision Parse sets `reasoning_effort="none"` by default so `temperature` and `top_p` remain valid. If you set a higher `reasoning_effort`, `temperature` and `top_p` are left out of the request, as OpenAI refuses them when the model reasons.
+Additional keyword arguments (such as `max_completion_tokens`) pass through to the [OpenAI Chat Completions API](https://developers.openai.com/api/reference/resources/chat). For `gpt-6*` models, Vision Parse sets `reasoning_effort="none"` by default so `temperature` and `top_p` remain valid. If you set `reasoning_effort` to anything other than `"none"` (for example `"low"` or `None`), `temperature` and `top_p` are left out of the request, as OpenAI refuses them when the model reasons.
 
 ## Azure OpenAI
 
@@ -51,7 +51,7 @@ Pass these keys in `openai_config`:
 
 ## Google Gemini
 
-Every key in `gemini_config` is forwarded to `genai.Client`, for example `{"http_options": {"timeout": 60000}}`. Timeouts are in milliseconds and default to `240000` (4 minutes).
+Pass your API key as `api_key` or set the `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) environment variable. Every key in `gemini_config` is forwarded to `genai.Client`, for example `{"http_options": {"timeout": 60000}}`. Timeouts are in milliseconds and default to `240000` (4 minutes).
 
 `google-genai` versions `1.21` through `1.53` ignore request timeouts when `aiohttp` is installed; upgrade to `1.54+` or uninstall `aiohttp` if you hit that range. Additional keyword arguments such as `max_output_tokens` pass through to `GenerateContentConfig`.
 
@@ -65,11 +65,11 @@ Pass your API key as `api_key` or set the `MISTRAL_API_KEY` environment variable
 
 Extra keyword arguments pass through to `indra_ocr.load`, such as `threads=8`, `math=False` (for `indra-ocr`), or `furniture=False` to omit headers, footers, and page numbers.
 
-Pages render at 200 DPI unless you pass a custom `PDFPageConfig`. When `enable_concurrency=True`, Vision Parse runs independent reader workers in parallel, automatically capped to fit available system or container RAM.
+Pages render at 200 DPI unless you pass a custom `PDFPageConfig`. When `enable_concurrency=True`, Vision Parse runs independent reader workers in parallel, capped to fit available system or container RAM.
 
 ## PaddleOCR-VL
 
-Extra keyword arguments pass through to `PaddleOCRVL`, such as `markdown_ignore_labels=["header", "footer", "number"]` or `use_chart_recognition=True`. Pages render at 200 DPI by default.
+Extra keyword arguments pass through to `PaddleOCRVL`, such as `markdown_ignore_labels=["header", "footer", "number"]` (defaults to `[]` so headers, footers, footnotes, and page numbers are kept) or `use_chart_recognition=True`. Pages render at 200 DPI by default and convert one at a time even when `enable_concurrency=True`, as `PaddleOCRVL` is not thread-safe.
 
 ## Performance and resource cleanup
 

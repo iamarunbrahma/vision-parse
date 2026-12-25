@@ -4,5 +4,6 @@ authors:
 - family-names: "Brahma"
   given-names: "Arun"
 title: "Vision-Parse: Parse PDFs into markdown using Vision LLMs"
-date-released: 2024-12-31
+version: "0.1.15"
+date-released: 2026-12-25
 url: "https://github.com/iamarunbrahma/vision-parse"
