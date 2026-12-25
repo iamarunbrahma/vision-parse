@@ -54,6 +54,10 @@ export GEMINI_API_KEY=your_gemini_api_key
 export MISTRAL_API_KEY=your_mistral_api_key
 ```
 
+The image is built for the model you set: Ollama is installed only for the models that run in it, and PaddleOCR only for `paddleocr-vl`. Run `docker compose build` again after changing `MODEL_NAME`.
+
+Docker on macOS cannot use the Mac's GPU, so Ollama models and `paddleocr-vl` run on the CPU there and can take minutes per page. On a Mac, run those models outside Docker.
+
 ## Build and start the container
 
 1. If you have an NVIDIA GPU, uncomment the `devices` block under `deploy.resources.reservations` in `docker-compose.yml`:
