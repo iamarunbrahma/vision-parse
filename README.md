@@ -257,14 +257,14 @@ Cap container memory as well, such as `docker run --memory 4g`.
 | `mistral-ocr-latest` | Mistral | Dedicated OCR API, priced per page |
 | `qwen3.5:2b-q4_K_M` | Ollama | Good for equations and headings, weaker on forms and dense tables, 1.9 GB download |
 | `qwen3.5:4b-q4_K_M` | Ollama | More accurate than 2B, slower, 3.3 GB download |
-| `glm-ocr` | Ollama | 0.9B OCR model; reads text and numbers well, sometimes omits heading marks or table headers, 2.7 GB download |
+| `glm-ocr` | Ollama | 0.9B OCR model; reads text and numbers well, sometimes omits heading marks or table headers, and can leave out a page's title, letterhead or date, 2.7 GB download |
 | `deepseek-ocr` | Ollama | 3B OCR model; good for text and equations, unreliable on tables and forms, 6.7 GB download |
 | `paddleocr-vl` | PaddleOCR + Ollama | Strongest local option for research papers with equations and tables; logs a warning if a dense form truncates. Needs `vision-parse[paddle]`, 2 GB download |
 | `gemma4:e4b` | Ollama | Good for plain text, weaker on tables with empty cells, 6.6 to 9.5 GB download |
 
 Any other vision model pulled into Ollama works automatically via model discovery.
 
-OCR-only models (`glm-ocr`, `deepseek-ocr`, `mistral-ocr-latest`, `paddleocr-vl`, `indra-tiny`, and `indra-ocr`) ignore `custom_prompt` and `detailed_extraction`. Indra and PaddleOCR output tables as HTML.
+OCR-only models (`glm-ocr`, `deepseek-ocr`, `mistral-ocr-latest`, `paddleocr-vl`, `indra-tiny`, and `indra-ocr`) ignore `custom_prompt` and `detailed_extraction`. `glm-ocr` and `deepseek-ocr` also ignore `temperature` and `top_p`, and run with the settings Ollama ships them with. Indra and PaddleOCR output tables as HTML.
 
 > [!IMPORTANT]
 > `indra-ocr` uses [its own license](https://huggingface.co/datalab-to/indra-ocr/blob/main/LICENSE): free for research and personal use, not for companies with more than $5 million in revenue or funding, or for products competing with Datalab. `indra-tiny` is under Apache 2.0.

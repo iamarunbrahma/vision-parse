@@ -18,7 +18,7 @@ Vision Parse ships with built-in routing for local CPU OCR models, local Ollama 
 | `mistral-ocr-latest` | Mistral | Cloud | Dedicated document OCR priced per page | OCR-only; ignores `custom_prompt` and `detailed_extraction` |
 | `qwen3.5:2b-q4_K_M` | Ollama | 1.9 GB | Local equations, headings, and prose on modest hardware | Weaker on dense tables and forms |
 | `qwen3.5:4b-q4_K_M` | Ollama | 3.3 GB | Higher accuracy than 2B while staying local | Slower than 2B |
-| `glm-ocr` | Ollama | 2.7 GB | Local 0.9B OCR model for text and numbers | Sometimes drops heading marks or table headers |
+| `glm-ocr` | Ollama | 2.7 GB | Local 0.9B OCR model for text and numbers | Sometimes drops heading marks or table headers, and can leave out a page's title, letterhead or date |
 | `deepseek-ocr` | Ollama | 6.7 GB | Local 3B OCR model for text and equations | Unreliable on dense tables and forms |
 | `paddleocr-vl` | PaddleOCR + Ollama | 2 GB | Strongest local option for research papers with equations and tables | Needs `vision-parse[paddle]`; warns if dense forms truncate |
 | `gemma4:e4b` | Ollama | 6.6 to 9.5 GB | Local plain text documents | Weaker on tables with empty cells |
@@ -61,7 +61,7 @@ with VisionParser(
 
 ## OCR-only models vs general Vision LLMs
 
-OCR-only models (`indra-tiny`, `indra-ocr`, `glm-ocr`, `deepseek-ocr`, `mistral-ocr-latest`, and `paddleocr-vl`) use fixed prompts or dedicated OCR pipelines. They log a warning and ignore `custom_prompt` and `detailed_extraction`.
+OCR-only models (`indra-tiny`, `indra-ocr`, `glm-ocr`, `deepseek-ocr`, `mistral-ocr-latest`, and `paddleocr-vl`) use fixed prompts or dedicated OCR pipelines. They log a warning and ignore `custom_prompt` and `detailed_extraction`. `glm-ocr` and `deepseek-ocr` also ignore `temperature` and `top_p`, and run with the settings Ollama ships them with (temperature 0).
 
 Indra and PaddleOCR return tables as HTML (`<table>`, `<tr>`, `<td>`); general Vision LLMs return pipe-delimited markdown tables.
 
