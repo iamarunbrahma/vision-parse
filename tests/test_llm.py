@@ -227,6 +227,23 @@ async def test_azure_openai_generate_markdown(
     assert mock_client.chat.completions.create.called
 
 
+@patch("openai.AsyncAzureOpenAI")
+def test_azure_default_api_version_takes_reasoning_effort(MockAzureOpenAI):
+    """GPT-6 models are sent `reasoning_effort`, which Azure takes from 2024-12-01-preview on."""
+    llm = make_llm(
+        model_name="gpt-6-luna",
+        openai_config={
+            "AZURE_ENDPOINT_URL": "https://test.openai.azure.com/",
+            "AZURE_OPENAI_API_KEY": "test-key",
+        },
+    )
+    llm._ensure_initialized()
+    llm._new_client()
+
+    assert llm.kwargs["reasoning_effort"] == "none"
+    assert MockAzureOpenAI.call_args.kwargs["api_version"] >= "2024-12-01-preview"
+
+
 @pytest.mark.asyncio
 @patch("google.genai.Client")
 async def test_gemini_generate_markdown(MockGenaiClient, sample_base64_image):

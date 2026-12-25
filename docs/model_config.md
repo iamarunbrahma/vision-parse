@@ -47,7 +47,7 @@ Pass these keys in `openai_config`:
 | `AZURE_OPENAI_API_KEY` | Azure OpenAI API key (falls back to `api_key` or the `AZURE_OPENAI_API_KEY` environment variable) |
 | `AZURE_ENDPOINT_URL` | Azure OpenAI resource endpoint URL |
 | `AZURE_DEPLOYMENT_NAME` | Deployment name in Azure (overrides `model_name` when set) |
-| `AZURE_OPENAI_API_VERSION` | API version string (default: `"2024-08-01-preview"`) |
+| `AZURE_OPENAI_API_VERSION` | API version string (default: `"2025-04-01-preview"`). `gpt-6*` models need `"2024-12-01-preview"` or later, as earlier versions refuse `reasoning_effort` |
 
 ## Google Gemini
 

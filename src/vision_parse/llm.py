@@ -633,8 +633,10 @@ class LLM:
                             "Set `AZURE_ENDPOINT_URL` and `AZURE_OPENAI_API_KEY` environment variables in `openai_config` parameter"
                         )
 
+                    # Azure refuses `reasoning_effort`, which GPT-6 models are sent,
+                    # on versions before 2024-12-01-preview
                     api_version = self.openai_config.get(
-                        "AZURE_OPENAI_API_VERSION", "2024-08-01-preview"
+                        "AZURE_OPENAI_API_VERSION", "2025-04-01-preview"
                     )
 
                     self._new_client = partial(
