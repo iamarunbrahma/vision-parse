@@ -554,7 +554,7 @@ class LLM:
         elif self.provider == "indra":
             _require_package(
                 "indra_ocr",
-                "Indra OCR is not installed. Please install it using pip install indra-ocr (needs Python 3.10 to 3.14), or choose another `model_name`.",
+                "Indra OCR is not installed. Please install it using pip install indra-ocr (needs Python 3.10 to 3.14, or up to 3.13 on Intel Macs), or choose another `model_name`.",
             )
             if self.ollama_config or self.openai_config or self.gemini_config:
                 _get_logger().warning(
@@ -775,7 +775,7 @@ class LLM:
             import indra_ocr
         except ImportError:
             raise ImportError(
-                "Indra OCR is not installed. Please install it using pip install indra-ocr (needs Python 3.10 to 3.14), or choose another `model_name`."
+                "Indra OCR is not installed. Please install it using pip install indra-ocr (needs Python 3.10 to 3.14, or up to 3.13 on Intel Macs), or choose another `model_name`."
             )
 
         variant = "tiny" if self.model_name == "indra-tiny" else "default"
@@ -854,7 +854,7 @@ class LLM:
             import indra_ocr
         except ImportError:
             raise ImportError(
-                "Indra OCR is not installed. Please install it using pip install indra-ocr (needs Python 3.10 to 3.14), or choose another `model_name`."
+                "Indra OCR is not installed. Please install it using pip install indra-ocr (needs Python 3.10 to 3.14, or up to 3.13 on Intel Macs), or choose another `model_name`."
             )
 
         # In mocked tests, keep a single reader so call assertions stay exact
