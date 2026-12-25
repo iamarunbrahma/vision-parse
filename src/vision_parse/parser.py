@@ -166,7 +166,7 @@ class VisionParser:
         return self
 
     def __exit__(self, *exc) -> None:
-        self.close()
+        self.unload()
 
     def _compute_scale(self, page, page_number: int) -> float:
         scale = self.page_config.dpi / 72

@@ -62,7 +62,7 @@ Vision Parse checks available system memory (including Linux cgroup v1/v2 limits
 
 | Method | What it releases |
 |:---|:---|
-| `parser.close()` or `with VisionParser() as parser:` | Drops loaded Indra/Paddle readers, shuts down `indra_ocr`'s internal thread pool, closes sync HTTP clients, and runs `gc.collect()` (plus `malloc_trim(0)` on Linux glibc) |
-| `parser.unload()` | Does everything `close()` does, and also sends `keep_alive=0` to Ollama so multi-GB Ollama or `paddleocr-vl` weights are evicted from RAM/VRAM right away |
+| `parser.close()` | Drops loaded Indra/Paddle readers, shuts down `indra_ocr`'s internal thread pool, closes sync HTTP clients, and runs `gc.collect()` (plus `malloc_trim(0)` on Linux glibc) |
+| `parser.unload()` or `with VisionParser() as parser:` | Does everything `close()` does, and also sends `keep_alive=0` to Ollama so multi-GB Ollama or `paddleocr-vl` weights are evicted from RAM/VRAM right away |
 
 A closed or unloaded parser can be reused later - calling `convert_pdf()` again re-initializes the provider lazily.
