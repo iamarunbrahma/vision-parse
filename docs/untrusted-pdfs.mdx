@@ -53,6 +53,10 @@ docker run --memory 4g your-app-image
 
 Vision Parse reads the container's cgroup memory limit automatically and scales down render buffers, parallel workers, and maximum page pixels to stay within the cap.
 
+## Clean the output before showing it
+
+The markdown comes from the page, so its author decides what is in it: links, HTML, or text written to make a vision model add a picture or link that points to another site. Vision Parse removes the picture links and `<img>` tags a model writes in its answer, but this is not a full clean-up. Before showing output from uploads in a browser, pass it through an HTML sanitizer and block pictures from other sites.
+
 ## Reference Gradio app
 
 The repository includes a working upload demo at `docs/examples/gradio_app.py` that enforces a 5 MB file-size limit, runs each conversion in a spawned child process with a 600-second timeout, and handles `EOFError` cleanly if the child process exits early.

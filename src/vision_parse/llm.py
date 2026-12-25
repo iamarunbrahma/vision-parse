@@ -59,6 +59,13 @@ def _get_patterns() -> dict[str, object]:
             "inline_math": re.compile(r"(?<!\\)\\[()]"),
             "block_math": re.compile(r"(?<!\\)\\[\[\]]"),
             "mistral_img": re.compile(r"!\[(img-\d+\.\w+)\]\(\1\)\n*"),
+            # ![text](address), with one level of [ ] and ( ) inside
+            "model_img": re.compile(
+                r"!\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(((?:[^()]|\([^()]*\))*)\)\n*"
+            ),
+            "html_img": re.compile(r"<img\b[^<>]*>\n*", re.IGNORECASE),
+            "code": re.compile(r"```.*?```|`[^`\n]+`", re.DOTALL),
+            "kept_code": re.compile("\x00(\\d+)\x00"),
             "paddle_img": re.compile(r"!\[[^\]]*\]\(imgs/[^)]*\)\n*|<img [^>]*>"),
             "paddle_math": re.compile(
                 r"(?m)(^|[ (-]|\S(?= \$ \^)) \$ ([^$\n]+?) \$(?!\$)"
@@ -1189,6 +1196,7 @@ class LLM:
                 base64_encoded, prompt, structured=False
             )
 
+        markdown_content = self._drop_model_pictures(markdown_content)
         markdown_content = self._widen_table_headers(markdown_content)
         return self._mark_bullets(markdown_content)
 
@@ -1236,6 +1244,35 @@ class LLM:
             self.model_name,
             reason,
         )
+
+    @staticmethod
+    def _drop_model_pictures(text: str) -> str:
+        """Remove the picture links and `<img>` tags a model wrote in its answer.
+
+        A model can't know where a picture is kept, so an address it writes is made up,
+        at times on another site. The real pictures are added afterwards. Pictures with
+        a `data:` address and text in code marks are kept. This tidies what models
+        usually write and is not a full clean-up of text from a PDF made to mislead.
+        """
+        if "![" not in text and "<img" not in text.lower():
+            return text
+        patterns = _get_patterns()
+        code = []
+
+        def hide(match) -> str:
+            code.append(match.group(0))
+            return f"\x00{len(code) - 1}\x00"
+
+        def unless_data(match) -> str:
+            inside = match.group(0)[2:]
+            address = match.group(1).lstrip(" <").lower()
+            keep = address.startswith("data:") and "![" not in inside
+            return match.group(0) if keep else ""
+
+        text = patterns["code"].sub(hide, text.replace("\x00", ""))
+        text = patterns["model_img"].sub(unless_data, text)
+        text = patterns["html_img"].sub("", text)
+        return patterns["kept_code"].sub(lambda m: code[int(m.group(1))], text)
 
     @staticmethod
     def _mark_bullets(text: str) -> str:
