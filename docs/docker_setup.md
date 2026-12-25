@@ -14,7 +14,7 @@ Run Vision Parse inside Docker when you want reproducible system libraries or ha
 
 **macOS**
 
-Install [Docker Desktop](https://hub.docker.com/editions/community/docker-ce-desktop-mac), which includes Docker Compose.
+Install [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/), which includes Docker Compose.
 
 **Linux**
 
@@ -54,7 +54,7 @@ export GEMINI_API_KEY=your_gemini_api_key
 export MISTRAL_API_KEY=your_mistral_api_key
 ```
 
-The image is built for the model you set: Ollama is installed only for the models that run in it, and PaddleOCR only for `paddleocr-vl`. Run `docker compose build` again after changing `MODEL_NAME`.
+The image is built for the model you set: Ollama is installed only for the models that run in it, and PaddleOCR only for `paddleocr-vl`. Run `docker compose build` again after changing `MODEL_NAME`. `.dockerignore` keeps `.env` files and `.venv` out of the image.
 
 Docker on macOS cannot use the Mac's GPU, so Ollama models and `paddleocr-vl` run on the CPU there and can take minutes per page. On a Mac, run those models outside Docker.
 
@@ -85,7 +85,7 @@ Docker on macOS cannot use the Mac's GPU, so Ollama models and `paddleocr-vl` ru
 docker compose exec vision-parse python docs/examples/gradio_app.py
 ```
 
-Open `http://localhost:7860` in your browser. Vision Parse detects Linux cgroup memory limits automatically, so running the container with a memory cap (for example `--memory 2g` or `--memory 4g`) scales down worker count and page render buffers to avoid OOM kills.
+Open `http://localhost:7860` in your browser. `docker-compose.yml` sets a 16 GB memory limit (8 GB reservation) under `deploy.resources`, which you can adjust for your host. Vision Parse detects Linux cgroup memory limits automatically, so running the container with a memory cap (for example `--memory 2g` or `--memory 4g`) scales down worker count and page render buffers to avoid OOM kills.
 
 ## Troubleshooting
 

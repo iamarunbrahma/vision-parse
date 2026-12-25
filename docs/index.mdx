@@ -1,9 +1,13 @@
 ---
-title: "Vision Parse"
+title: "Overview"
 description: "Convert digital and scanned PDFs into markdown using local OCR engines or Vision LLMs."
 ---
 
-Vision Parse renders each PDF page with PDFium and converts it to markdown using either a local CPU OCR engine, a local Ollama vision model, or a remote Vision API (OpenAI, Azure OpenAI, Google Gemini, or Mistral OCR).
+Vision Parse renders each PDF page with PDFium and converts it to markdown using a local CPU OCR engine, a local Ollama vision model, or a cloud Vision API (OpenAI, Azure OpenAI, Google Gemini, or Mistral OCR).
+
+<Note>
+  **Current release: v0.1.15** ([PyPI](https://pypi.org/project/vision-parse/) | [Releases](https://github.com/iamarunbrahma/vision-parse/releases)). Adds Python 3.14 support, automatic Ollama unloading on `with` block exit, `deepseek-ocr` retry on runaway scanned pages, invented picture-link stripping, Gemini/GPT-6 sampling fixes, `2025-04-01-preview` default Azure API version, and Docker `paddleocr-vl`/`.dockerignore` fixes.
+</Note>
 
 ## Pick a backend
 
@@ -18,7 +22,7 @@ Vision Parse renders each PDF page with PDFium and converts it to markdown using
     Connect OpenAI (`gpt-6-luna`, `gpt-6.1-terra`), Azure OpenAI, Google Gemini (`gemini-3.5-flash-lite`, `gemini-3.6-flash`), or Mistral OCR (`mistral-ocr-latest`).
   </Card>
   <Card title="Fast load, low memory" icon="gauge-high" href="/performance-and-memory">
-    Lazy imports keep startup to a few milliseconds. Parallel workers, shared HTTP sessions, zero-copy image encoding, and automatic RAM/cgroup limits keep usage fast and safe.
+    Imports load on first use. Parallel workers, shared HTTP sessions, zero-copy image encoding, and RAM/cgroup caps prevent out-of-memory crashes.
   </Card>
 </CardGroup>
 
@@ -44,7 +48,7 @@ for index, markdown in enumerate(pages, start=1):
     Compare accuracy, download size, script support, and licensing across every supported model.
   </Card>
   <Card title="API Reference" icon="code" href="/api-reference">
-    Full signatures for `VisionParser`, `PDFPageConfig`, lifecycle methods, and exceptions.
+    Signatures for `VisionParser`, `PDFPageConfig`, close/unload methods, and exceptions.
   </Card>
   <Card title="Untrusted PDFs" icon="shield-halved" href="/untrusted-pdfs">
     Isolate user-uploaded PDFs in spawned child processes with hard timeouts and container memory caps.

@@ -28,9 +28,25 @@ body:
     id: version
     attributes:
       label: Python Version
-      placeholder: e.g., 3.9.0
+      placeholder: e.g., 3.14.0
     validations:
       required: true
+
+  - type: input
+    id: package_version
+    attributes:
+      label: Vision Parse Version
+      placeholder: e.g., 0.1.15
+    validations:
+      required: true
+
+  - type: input
+    id: model_name
+    attributes:
+      label: Model Name
+      placeholder: e.g., indra-tiny, qwen3.5:2b-q4_K_M, gpt-6-luna
+    validations:
+      required: false
 
   - type: textarea
     id: error

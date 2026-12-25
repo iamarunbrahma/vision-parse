@@ -50,8 +50,8 @@ class VisionParser:
 | `page_config` | `None` | Page rendering settings. Defaults to `PDFPageConfig(dpi=200)` for `indra` and `paddle`, and `PDFPageConfig(dpi=400)` for all other providers |
 | `model_name` | `"indra-tiny"` | Any model in `SUPPORTED_MODELS` or a vision-capable model pulled in Ollama |
 | `api_key` | `None` | API key for OpenAI, Gemini, or Mistral (falls back to provider environment variables where supported) |
-| `temperature` | `0.7` | Sampling temperature for general Vision LLMs. Not sent to Gemini, or to `gpt-6*` models with `reasoning_effort` above `none` |
-| `top_p` | `0.7` | Nucleus sampling parameter for general Vision LLMs. Left out in the same cases as `temperature` |
+| `temperature` | `0.7` | Sampling temperature for general Ollama and OpenAI Vision LLMs. Not sent to OCR-only models, Gemini, or `gpt-6*` models when `reasoning_effort` is set to anything other than `"none"` (including `None`) |
+| `top_p` | `0.7` | Nucleus sampling parameter for general Ollama and OpenAI Vision LLMs. Left out in the same cases as `temperature` |
 | `ollama_config` | `None` | Dict with `OLLAMA_HOST`, `OLLAMA_REQUEST_TIMEOUT`, `OLLAMA_KEEP_ALIVE` |
 | `openai_config` | `None` | Dict with OpenAI or Azure OpenAI settings (see [Model Configuration](/model_config)) |
 | `gemini_config` | `None` | Dict of keyword arguments passed to `google.genai.Client` |
@@ -59,8 +59,8 @@ class VisionParser:
 | `custom_prompt` | `None` | Extra instructions appended to the default markdown prompt (ignored by OCR-only models) |
 | `detailed_extraction` | `False` | Runs a JSON layout-inspection pass before markdown generation (ignored by OCR-only models) |
 | `enable_concurrency` | `False` | Processes multiple pages in parallel (bounded automatically by available RAM for local models) |
-| `num_workers` | `None` | Worker limit when `enable_concurrency=True`; auto-detected from CPU/GPU and RAM when `None` |
-| `**kwargs` | `{}` | Forwarded to the active provider (`indra_ocr.load`, `PaddleOCRVL`, Ollama `options`, OpenAI `chat.completions.create`, Gemini `GenerateContentConfig`, or Mistral JSON payload) |
+| `num_workers` | `None` | Worker limit when `enable_concurrency=True` (must be `>= 1`); auto-detected from CPU/GPU and RAM when `None` |
+| `**kwargs` | `{}` | Forwarded to the active provider (`indra_ocr.load`, `PaddleOCRVL`, Ollama `options`, OpenAI `chat.completions.create` / `beta.chat.completions.parse`, Gemini `GenerateContentConfig`, or Mistral JSON payload) |
 
 ### Methods
 
@@ -74,11 +74,11 @@ Converts every page in `pdf_path` (`str` or `os.PathLike`) and returns one markd
 
 #### `close(unload_model: bool = False) -> None`
 
-Releases loaded local OCR readers, shuts down `indra_ocr`'s internal thread pool, closes open sync HTTP clients, and triggers memory cleanup.
+Releases loaded local OCR readers, shuts down `indra_ocr`'s internal thread pool, closes open sync HTTP clients, and runs garbage collection. Pass `unload_model=True` to also send `keep_alive=0` to Ollama and evict an active Ollama or `paddleocr-vl` model from RAM/VRAM.
 
 #### `unload() -> None`
 
-Shorthand for `close(unload_model=True)`. Also sends `keep_alive=0` to Ollama so loaded Ollama or `paddleocr-vl` models are evicted from RAM/VRAM immediately. Entering `with VisionParser(...) as parser:` calls `unload()` on exit.
+Shorthand for `close(unload_model=True)`. Exiting a `with VisionParser(...) as parser:` block calls `unload()`.
 
 ## `PDFPageConfig`
 
@@ -94,7 +94,7 @@ class PDFPageConfig:
 
 | Field | Default | Description |
 |:---|:---|:---|
-| `dpi` | `400` | Render resolution (must be `>= 1`). Oversized pages are scaled down to fit `MAX_PAGE_PIXELS` and `MAX_PAGE_SIDE` |
+| `dpi` | `400` | Render resolution (must be `>= 1`). Oversized pages are scaled down to fit 100,000,000 pixels (lower under 2 GB RAM) and 30,000 pixels per side |
 | `include_annotations` | `True` | Draws PDF annotations and filled form fields into the rendered image |
 | `image_format` | `"png"` | Image encoding for API and Ollama models: `"png"` (lossless, `compress_level=1`) or `"jpeg"` (`quality=92`, faster and smaller) |
 
@@ -113,3 +113,5 @@ Includes `model_dump() -> dict` returning `{"dpi": ..., "include_annotations": .
 | `UnsupportedModelError` | `model_name` is not in `SUPPORTED_MODELS` and was not found as a vision model in Ollama |
 | `LLMError` | Missing provider configuration/API key, failed model download/load, or failed model API/OCR call |
 | `ImageExtractionError` | Picture cropping or encoding failed (logged as a warning by `VisionParser`, raised directly when calling `ImageData` helpers) |
+
+Vision Parse also raises standard Python exceptions: `FileNotFoundError` (missing PDF), `ValueError` (invalid `dpi`, `image_format`, `num_workers < 1` with concurrency enabled, or setting both `detailed_extraction=True` and `extraction_complexity=True`), and `ImportError` (missing provider extra such as `vision-parse[openai]`, `vision-parse[gemini]`, `vision-parse[paddle]`, or `indra-ocr`).

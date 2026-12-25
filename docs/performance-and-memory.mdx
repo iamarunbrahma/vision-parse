@@ -3,21 +3,21 @@ title: "Performance and Memory"
 description: "How Vision Parse handles fast startup, parallel conversion, model unloading, and low-RAM environments."
 ---
 
-Vision Parse defers heavy imports until the first conversion, caps concurrency to available RAM or container limits, and releases models cleanly when you close or unload a parser.
+Vision Parse defers heavy imports until the first conversion, caps concurrency to available RAM or container limits, and releases models when you close or unload a parser.
 
 ## Fast startup and lazy loading
 
 - `import vision_parse` uses PEP 562 lazy exports and avoids importing `pypdfium2`, `cv2`, `numpy`, `httpx`, `pydantic`, `jinja2`, `PIL`, or provider SDKs until needed.
-- `VisionParser(...)` validates your configuration and checks that the required provider package is installed without loading ONNX models, pulling Ollama weights, or opening HTTP connections.
-- Actual SDK imports and model loading run once on the first `convert_pdf()` (or `generate_markdown()`) call.
-- For `indra-tiny` and `indra-ocr`, Vision Parse resolves cached Hugging Face snapshots directly from disk so repeated runs skip importing `huggingface_hub`.
+- `VisionParser(...)` validates your configuration and checks that the required provider package is installed without loading ONNX models, pulling Ollama weights, or opening HTTP connections for built-in models (custom model names not in `SUPPORTED_MODELS` query the Ollama server once to check vision support).
+- SDK imports and model loading run once on the first `convert_pdf()` (or `generate_markdown()`) call.
+- For `indra-tiny` and `indra-ocr`, Vision Parse reads cached Hugging Face snapshots from disk so repeated runs skip importing `huggingface_hub`.
 
 ## Parallel conversion
 
 Enable multi-page parallelism with `enable_concurrency=True` and an optional `num_workers`:
 
 ```python
-from vision_parse import PDFPageConfig, VisionParser
+from vision_parse import VisionParser
 
 with VisionParser(
     model_name="indra-tiny",
@@ -31,7 +31,7 @@ How concurrency works per provider:
 
 - **Indra OCR (`indra-tiny`, `indra-ocr`)**: creates independent single-threaded ONNX readers (protected by per-reader locks) and pipelines PDFium rendering 1 page ahead of OCR workers. Pages pass directly as NumPy grayscale arrays with no PNG or base64 round-trip.
 - **Cloud APIs (OpenAI, Azure OpenAI, Gemini, Mistral) and Ollama**: shares one async HTTP client and TCP/TLS connection pool per `convert_pdf()` call, runs pages through a sliding-window `asyncio.Semaphore`, and encodes images in parallel threads outside PDFium's global lock using zero-copy `Image.frombuffer`.
-- **PaddleOCR-VL**: passes rendered BGR arrays directly without PNG/base64 encoding, and runs one page at a time because `PaddleOCRVL` is not thread-safe.
+- **PaddleOCR-VL**: passes rendered BGR arrays without PNG/base64 encoding, and runs one page at a time because `PaddleOCRVL` is not thread-safe.
 
 ## Faster image encoding with JPEG
 
@@ -51,18 +51,18 @@ with VisionParser(
 
 ## Low-RAM PCs and containers
 
-Vision Parse checks available system memory (including Linux cgroup v1/v2 limits minus reclaimable file page cache, macOS `hw.memsize`, and Windows `GlobalMemoryStatusEx`) and adapts automatically:
+Vision Parse checks available system memory (Linux cgroup v1/v2 limits minus reclaimable file page cache, macOS `hw.memsize`, and Windows `GlobalMemoryStatusEx`) and adjusts worker counts and render buffers:
 
-- **Indra worker cap**: budgets ~400 MB per `indra-tiny` worker and ~1.2 GB per `indra-ocr` worker on top of a 512 MB OS reserve. On a 1 GB container, both automatically run with 1 worker instead of OOMing.
+- **Indra worker cap**: budgets ~400 MB per `indra-tiny` worker and ~1.2 GB per `indra-ocr` worker on top of a 512 MB OS reserve. On a 1 GB container, both run with 1 worker instead of OOMing.
 - **Local Ollama concurrency and keep-alive**: estimates local model size from known footprints (or `ShowResponse.details.parameter_size` for custom pulled models). When RAM is tight on a local Ollama host, Vision Parse caps parallel slots (budgeting ~1.5 GB KV-cache headroom per extra slot), logs a warning if the model exceeds available RAM, and defaults `OLLAMA_KEEP_ALIVE` to `"5m"` instead of `-1` so multi-GB weights do not stay pinned forever. Remote `OLLAMA_HOST` servers are not capped by local RAM.
-- **Bounded page bitmaps**: API and Ollama conversions decouple bitmap rendering (`render_sem`: 1 concurrent bitmap under 2 GB RAM, 2 under 6 GB, up to 4 on larger machines) from HTTP concurrency (`num_workers`). When `image_mode` is `"url"` or `"base64"`, pictures are cropped immediately and the 45 MB full-page bitmap is released before awaiting the network call.
-- **Giant page cap**: pages over `MAX_PAGE_PIXELS` (100M pixels, scaled down further under 2 GB RAM) or `MAX_PAGE_SIDE` (30,000 px) are automatically rendered at a lower DPI.
+- **Bounded page bitmaps**: API and Ollama conversions decouple bitmap rendering (`render_sem`: 1 concurrent bitmap under 2 GB RAM, 2 under 6 GB, up to 4 on larger machines) from HTTP concurrency (`num_workers`). When `image_mode` is `"url"` or `"base64"`, pictures are cropped early and the 45 MB full-page bitmap is freed before awaiting the network call.
+- **Giant page cap**: pages over `MAX_PAGE_PIXELS` (100M pixels, scaled down further under 2 GB RAM) or `MAX_PAGE_SIDE` (30,000 px) render at a lower DPI.
 
 ## Releasing memory (`close()` and `unload()`)
 
 | Method | What it releases |
 |:---|:---|
 | `parser.close()` | Drops loaded Indra/Paddle readers, shuts down `indra_ocr`'s internal thread pool, closes sync HTTP clients, and runs `gc.collect()` (plus `malloc_trim(0)` on Linux glibc) |
-| `parser.unload()` or `with VisionParser() as parser:` | Does everything `close()` does, and also sends `keep_alive=0` to Ollama so multi-GB Ollama or `paddleocr-vl` weights are evicted from RAM/VRAM right away |
+| `parser.unload()` or `with VisionParser() as parser:` | Does everything `close()` does, and sends `keep_alive=0` to Ollama to evict Ollama or `paddleocr-vl` weights from RAM/VRAM |
 
 A closed or unloaded parser can be reused later - calling `convert_pdf()` again re-initializes the provider lazily.

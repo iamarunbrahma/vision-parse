@@ -59,9 +59,12 @@ The markdown comes from the page, so its author decides what is in it: links, HT
 
 ## Reference Gradio app
 
-The repository includes a working upload demo at `docs/examples/gradio_app.py` that enforces a 5 MB file-size limit, runs each conversion in a spawned child process with a 600-second timeout, and handles `EOFError` cleanly if the child process exits early.
+`docs/examples/gradio_app.py` is an upload demo with a 5 MB file limit, a spawned child process per upload, a 600-second timeout, and `EOFError` handling if the child exits early.
 
 ```bash
+# Requires Python 3.10 or later for Gradio 6
 pip install 'gradio>=6' python-dotenv
-python docs/examples/gradio_app.py
+MODEL_NAME=indra-tiny python docs/examples/gradio_app.py
 ```
+
+If `MODEL_NAME` is not set, `gradio_app.py` defaults to `gpt-6-luna` (which requires `vision-parse[openai]` and `OPENAI_API_KEY`).
