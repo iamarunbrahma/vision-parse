@@ -8,6 +8,7 @@ from threading import Lock
 from .constants import (
     LOCAL_MODEL_MEMORY_MB,
     OCR_PROMPTS,
+    OCR_RETRY_PROMPTS,
     OLLAMA_SOURCES,
     SUPPORTED_MODELS,
     discover_ollama_vision_models,
@@ -424,6 +425,7 @@ class LLM:
         self.model_name = model_name
         # Ollama adds a tag to the name, such as "glm-ocr:latest"
         self.ocr_prompt = OCR_PROMPTS.get(model_name.split(":")[0])
+        self.ocr_retry_prompt = OCR_RETRY_PROMPTS.get(model_name.split(":")[0])
         self.api_key = api_key
         self.ollama_config = ollama_config or {}
         self.openai_config = openai_config or {}
@@ -1276,8 +1278,17 @@ class LLM:
         self._ensure_initialized()
         shared = self._current_session_client()
         client = shared if shared is not None else self._new_client()
-        try:
-            response = await client.chat(
+        # Ollama's own default is 4096 on small GPUs, which cuts dense pages
+        options = {"num_ctx": 8192}
+        # An OCR-only model keeps the settings Ollama ships it with (temperature 0).
+        # At 0.7, DeepSeek-OCR at times wrote a loop in place of a page it reads at 0.
+        if self.ocr_prompt is None:
+            options["temperature"] = 0.0 if structured else self.temperature
+            options["top_p"] = 0.4 if structured else self.top_p
+        options.update(self.kwargs)
+
+        async def ask(prompt: str):
+            return await client.chat(
                 model=self.model_name,
                 format=(
                     _get_image_description().model_json_schema() if structured else None
@@ -1289,16 +1300,19 @@ class LLM:
                         "images": [base64_encoded],
                     }
                 ],
-                options={
-                    # Ollama's own default is 4096 on small GPUs, which cuts dense pages
-                    "num_ctx": 8192,
-                    "temperature": 0.0 if structured else self.temperature,
-                    "top_p": 0.4 if structured else self.top_p,
-                    **self.kwargs,
-                },
+                options=options,
                 think=False,
                 keep_alive=self.keep_alive,
             )
+
+        try:
+            response = await ask(prompt)
+
+            if response.get("done_reason") == "length" and self.ocr_retry_prompt:
+                # DeepSeek-OCR repeats itself up to the limit on some pages, mostly scans
+                again = await ask(self.ocr_retry_prompt)
+                if again.get("done_reason") != "length":
+                    response = again
 
             if response.get("done_reason") == "length":
                 self._warn_incomplete("length")

@@ -427,6 +427,57 @@ async def test_cut_answer_logs_a_warning(mock_ollama_client, caplog):
 
 
 @pytest.mark.asyncio
+async def test_deepseek_ocr_asks_again_after_running_to_the_limit(
+    mock_ollama_client, caplog
+):
+    """Test that DeepSeek-OCR gets its document prompt when it repeats itself to the limit."""
+    chat = mock_ollama_client.return_value.chat
+    looped = {"message": {"content": "A\nA\nA"}, "done_reason": "length"}
+    chat.side_effect = [looped, {"message": {"content": "<|docname|># Title"}}]
+    llm = make_llm(model_name="deepseek-ocr:3b")
+
+    assert await llm.generate_markdown("", None, 0) == "# Title"
+    prompts = [call.kwargs["messages"][0]["content"] for call in chat.call_args_list]
+    assert prompts == ["Free OCR.", "<|grounding|>Convert the document to markdown."]
+    assert "incomplete" not in caplog.text
+
+    # A second answer that also runs to the limit is no better, so the first one stays
+    chat.side_effect = [looped, {"message": {"content": "B"}, "done_reason": "length"}]
+    assert await llm.generate_markdown("", None, 0) == "A\nA\nA"
+    assert "incomplete" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["qwen3.5:2b-q4_K_M", "glm-ocr"])
+async def test_cut_answer_is_asked_for_once(mock_ollama_client, model_name):
+    """Test that a model with no other prompt to try gets no second try."""
+    chat = mock_ollama_client.return_value.chat
+    chat.return_value = {"message": {"content": "Half a"}, "done_reason": "length"}
+
+    assert await make_llm(model_name=model_name)._ollama("", "") == "Half a"
+    chat.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_ocr_only_ollama_model_keeps_its_own_sampling_settings(
+    mock_ollama_client,
+):
+    """Test that only general models are sent `temperature` and `top_p`."""
+    chat = mock_ollama_client.return_value.chat
+    chat.return_value = {"message": {"content": "text"}}
+
+    await make_llm(model_name="deepseek-ocr", temperature=0.9)._ollama("", "")
+    assert chat.call_args.kwargs["options"] == {"num_ctx": 8192}
+
+    await make_llm(temperature=0.9, top_p=0.5)._ollama("", "")
+    assert chat.call_args.kwargs["options"] == {
+        "num_ctx": 8192,
+        "temperature": 0.9,
+        "top_p": 0.5,
+    }
+
+
+@pytest.mark.asyncio
 async def test_ollama_options(mock_ollama_client):
     """Test the settings sent to Ollama, which refuses a number of seconds as text."""
     chat = mock_ollama_client.return_value.chat

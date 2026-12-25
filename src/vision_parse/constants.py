@@ -32,6 +32,12 @@ OCR_PROMPTS: dict[str, str] = {
     "paddleocr-vl": "",
 }
 
+# What to ask instead when the prompt above makes a model repeat itself up to the limit.
+# DeepSeek's document prompt stopped on every page tried, but is not asked first: see above.
+OCR_RETRY_PROMPTS: dict[str, str] = {
+    "deepseek-ocr": "<|grounding|>Convert the document to markdown.",
+}
+
 # Where Ollama gets a model that is not in its own library
 OLLAMA_SOURCES: dict[str, str] = {
     "paddleocr-vl": "hf.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF",
