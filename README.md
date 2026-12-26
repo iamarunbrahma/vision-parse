@@ -32,7 +32,7 @@ Vision Parse converts regular and scanned PDF pages into markdown, keeping text,
 - `with VisionParser(...) as parser:` now unloads Ollama and `paddleocr-vl` models on exit.
 - `glm-ocr` and `deepseek-ocr` keep Ollama's built-in temperature 0.
 - Invented picture links and `<img>` tags are stripped from Vision LLM output before real extracted images are appended.
-- `temperature` and `top_p` are omitted for Gemini and for `gpt-6*` models when `reasoning_effort` is not `"none"`, and the default Azure API version is now `2025-04-01-preview`.
+- `temperature` and `top_p` are omitted for Gemini, and for `gpt-6*` models unless `reasoning_effort="none"` is passed, and the default Azure API version is now `2025-04-01-preview`.
 - Docker builds exclude `.env` and `.venv` via `.dockerignore` and install PaddleOCR + Ollama when `MODEL_NAME=paddleocr-vl`.
 - `image_mode="url"` picture files now start with the PDF's file name (`<pdf name>_image_<page>_<number>.png`), so two PDFs converted in one folder keep their own pictures.
 - Conversions work in apps that have no stderr, and requests that can't succeed (a wrong key, a refusal) are sent once instead of three times.
@@ -197,8 +197,6 @@ from vision_parse import VisionParser
 with VisionParser(
     model_name="gpt-6-luna",
     api_key="your-openai-api-key",
-    temperature=0.7,
-    top_p=0.4,
     image_mode="url",
     detailed_extraction=False,
     enable_concurrency=True,
@@ -326,7 +324,7 @@ See [Supported Models](https://vision-parse.arunbrahma.com/models) for Python ve
 | `page_config` | `PDFPageConfig(dpi=400, include_annotations=True, image_format="png")`. `indra` and `paddle` default to 200 DPI; set `image_format="jpeg"` for faster API/Ollama encoding | `PDFPageConfig` |
 | `model_name` | Model to run (defaults to `"indra-tiny"`) | `str` |
 | `api_key` | API key for OpenAI, Gemini, or Mistral (falls back to provider environment variables such as `OPENAI_API_KEY`, `GEMINI_API_KEY` / `GOOGLE_API_KEY`, `MISTRAL_API_KEY`, or `AZURE_OPENAI_API_KEY`) | `str` |
-| `temperature` | Sampling temperature for general Ollama and OpenAI vision models (defaults to `0.7`; omitted for OCR-only models, Gemini, and `gpt-6*` with `reasoning_effort` other than `"none"`) | `float` |
+| `temperature` | Sampling temperature for general Ollama and OpenAI vision models (defaults to `0.7`; omitted for OCR-only models, Gemini, and `gpt-6*` unless `reasoning_effort="none"` is passed) | `float` |
 | `top_p` | Nucleus sampling parameter (defaults to `0.7`; omitted in the same cases as `temperature`) | `float` |
 | `custom_prompt` | Extra instructions appended to the default prompt (ignored by OCR-only models) | `str` |
 | `ollama_config` | Ollama host, timeout, and keep-alive settings | `dict` |

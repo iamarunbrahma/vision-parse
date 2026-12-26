@@ -38,7 +38,7 @@ Pass your API key as `api_key` or set the `OPENAI_API_KEY` environment variable.
 | `OPENAI_TIMEOUT` | Request timeout in seconds (default: `240.0`). Also used for Azure OpenAI |
 | `OPENAI_DEFAULT_HEADERS` | Extra HTTP headers sent on each request (default: `None`) |
 
-Additional keyword arguments (such as `max_completion_tokens`) pass through to the [OpenAI Chat Completions API](https://developers.openai.com/api/reference/resources/chat). For `gpt-6*` models, Vision Parse sets `reasoning_effort="none"` by default so `temperature` and `top_p` remain valid. If you set `reasoning_effort` to anything other than `"none"` (for example `"low"` or `None`), `temperature` and `top_p` are left out of the request, as OpenAI refuses them when the model reasons.
+Additional keyword arguments (such as `max_completion_tokens`) pass through to the [OpenAI Chat Completions API](https://developers.openai.com/api/reference/resources/chat). Vision Parse does not set `reasoning_effort`, so a `gpt-6*` model uses its own default effort. For these models `temperature` and `top_p` are left out of the request, as OpenAI refuses them when the model reasons. Pass `reasoning_effort="none"` to switch reasoning off, which can reduce latency and token use; `temperature` and `top_p` are then sent.
 
 ## Azure OpenAI
 
@@ -49,7 +49,7 @@ Pass these keys in `openai_config`:
 | `AZURE_OPENAI_API_KEY` | Azure OpenAI API key (falls back to `api_key` or the `AZURE_OPENAI_API_KEY` environment variable) |
 | `AZURE_ENDPOINT_URL` | Azure OpenAI resource endpoint URL |
 | `AZURE_DEPLOYMENT_NAME` | Deployment name in Azure (overrides `model_name` when set) |
-| `AZURE_OPENAI_API_VERSION` | API version string (default: `"2025-04-01-preview"`). `gpt-6*` models need `"2024-12-01-preview"` or later, as earlier versions refuse `reasoning_effort` |
+| `AZURE_OPENAI_API_VERSION` | API version string (default: `"2025-04-01-preview"`). Use `"2024-12-01-preview"` or later to pass `reasoning_effort`, as earlier versions refuse it |
 
 ## Google Gemini
 

@@ -36,7 +36,7 @@ Vision Parse reads available system RAM and Linux cgroup limits in Docker or Kub
 
 OCR-only models (`indra-tiny`, `indra-ocr`, `glm-ocr`, `deepseek-ocr`, `deepseek-ocr:3b`, `mistral-ocr-latest`, and `paddleocr-vl`) use fixed prompts or dedicated OCR pipelines. They log a warning and ignore `custom_prompt`, `detailed_extraction`, `temperature`, and `top_p` (`glm-ocr` and `deepseek-ocr` keep Ollama's built-in temperature 0).
 
-Google Gemini models (`gemini-3.5-flash-lite`, `gemini-3.6-flash`) also ignore `temperature` and `top_p` (not sent), and OpenAI `gpt-6*` models omit them whenever `reasoning_effort` is set to anything other than `"none"`.
+Google Gemini models (`gemini-3.5-flash-lite`, `gemini-3.6-flash`) also ignore `temperature` and `top_p` (not sent), and OpenAI `gpt-6*` models omit them unless `reasoning_effort="none"` is passed.
 
 ## What happens if one page fails midway through a PDF?
 

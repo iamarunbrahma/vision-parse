@@ -534,9 +534,8 @@ class LLM:
         # Google deprecated temperature and top_p for these Gemini models and ignores them
         self._takes_sampling = self.provider != "gemini"
         if self.provider == "openai" and model_name.startswith("gpt-6"):
-            # GPT-6 models accept temperature and top_p only with reasoning off
-            self.kwargs = {"reasoning_effort": "none", **kwargs}
-            self._takes_sampling = self.kwargs["reasoning_effort"] == "none"
+            # GPT-6 models reason unless told not to, and OpenAI refuses temperature and top_p then
+            self._takes_sampling = kwargs.get("reasoning_effort") == "none"
 
         # Lazy runtime state
         self._initialized = False
@@ -721,7 +720,7 @@ class LLM:
                         "Set `AZURE_ENDPOINT_URL` and `AZURE_OPENAI_API_KEY` environment variables in `openai_config` parameter"
                     )
 
-                # Azure refuses `reasoning_effort`, which GPT-6 models are sent,
+                # Azure refuses `reasoning_effort`, which GPT-6 models take,
                 # on versions before 2024-12-01-preview
                 api_version = self.openai_config.get(
                     "AZURE_OPENAI_API_VERSION", "2025-04-01-preview"
