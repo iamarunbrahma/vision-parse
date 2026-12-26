@@ -44,7 +44,6 @@ dependencies = [
     "pydantic>=2.0.0,<3",
     "pypdfium2>=4.30.0,<6",
     "Pillow>=10.4.0",
-    "tenacity>=9.0.0",
     "tqdm>=4.65.0",
 ]
 

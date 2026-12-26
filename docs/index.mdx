@@ -6,7 +6,7 @@ description: "Convert digital and scanned PDFs into markdown using local OCR eng
 Vision Parse renders each PDF page with PDFium and converts it to markdown using a local CPU OCR engine, a local Ollama vision model, or a cloud Vision API (OpenAI, Azure OpenAI, Google Gemini, or Mistral OCR).
 
 <Note>
-  **Current release: v0.1.15** ([PyPI](https://pypi.org/project/vision-parse/) | [Releases](https://github.com/iamarunbrahma/vision-parse/releases)). Adds Python 3.14 support, automatic Ollama unloading on `with` block exit, `deepseek-ocr` retry on runaway scanned pages, invented picture-link stripping, Gemini/GPT-6 sampling fixes, `2025-04-01-preview` default Azure API version, and Docker `paddleocr-vl`/`.dockerignore` fixes.
+  **Current release: v0.1.15** ([PyPI](https://pypi.org/project/vision-parse/) | [Releases](https://github.com/iamarunbrahma/vision-parse/releases)). Adds Python 3.14 support, automatic Ollama unloading on `with` block exit, `deepseek-ocr` retry on runaway scanned pages, invented picture-link stripping, Gemini/GPT-6 sampling fixes, `2025-04-01-preview` default Azure API version, Docker `paddleocr-vl`/`.dockerignore` fixes, blank pages returned empty without a Vision LLM call, and picture files named after their PDF.
 </Note>
 
 ## Pick a backend

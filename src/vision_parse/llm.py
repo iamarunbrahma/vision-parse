@@ -14,6 +14,7 @@ from .constants import (
     discover_ollama_vision_models,
 )
 from .utils import (
+    PRINTED_TEXT,
     ImageData,
     ImageExtractionError,
     get_available_memory_bytes,
@@ -43,8 +44,10 @@ def _get_patterns() -> dict[str, object]:
         _PATTERNS = {
             "bullet": re.compile(r"(?m)^([ \t]*)• *(?=[^\s•])"),
             "sub_bullet": re.compile(r"(?m)^[ \t]*◦ *(?=\S)"),
+            # Some models start a row with a space
             "table": re.compile(
-                r"^\|.*\|\n\|[-:| ]+\|(\n\|.*\|)+$", flags=re.MULTILINE
+                r"^ {0,3}\|.*\|\n {0,3}\|[-:| ]+\|(\n {0,3}\|.*\|)+$",
+                flags=re.MULTILINE,
             ),
             "pipe": re.compile(r"(?<!\\)\|"),
             "whole_fence": re.compile(
@@ -55,7 +58,13 @@ def _get_patterns() -> dict[str, object]:
                 r"^```(?:markdown|md)[ \t]*\n((?:(?!```).)*?)\n?```[ \t]*$",
                 flags=re.DOTALL | re.MULTILINE,
             ),
-            "ocr_marker": re.compile(r"<\|\w+\|>\n?"),
+            # DeepSeek-OCR writes pieces of its chat template, at times cut short or
+            # followed by a role name, round a page or in place of one
+            "ocr_marker": re.compile(
+                r"(?:</?\|\w+\|>|<\|(?:assistant|user)\||</(?:assistant|user|im_start|im_end)>|<nl>)"
+                r"(?:(?:assistant|user)[ \t\r]*$)?\n?",
+                re.MULTILINE,
+            ),
             "inline_math": re.compile(r"(?<!\\)\\[()]"),
             "block_math": re.compile(r"(?<!\\)\\[\[\]]"),
             "mistral_img": re.compile(r"!\[(img-\d+\.\w+)\]\(\1\)\n*"),
@@ -115,8 +124,22 @@ class _RetryState:
         self.sleep = None
 
 
+def _is_final(error: BaseException) -> bool:
+    """Tell whether sending the page again can't help: a refusal, or a request the provider rejects."""
+    cause = error.__context__
+    if isinstance(cause, _FinalError):
+        return True
+    # OpenAI, Ollama and Mistral errors keep the HTTP status in `status_code`, Gemini's in `code`
+    status = getattr(cause, "status_code", None) or getattr(cause, "code", None)
+    return (
+        isinstance(status, int)
+        and 400 <= status < 500
+        and status not in (408, 409, 429)
+    )
+
+
 def _async_retry(attempts: int = 3, wait_min: float = 4.0, wait_max: float = 10.0):
-    """Lightweight exponential-backoff retry decorator without eager tenacity import."""
+    """Lightweight exponential-backoff retry decorator."""
 
     def decorator(func):
         retry_state = _RetryState(
@@ -130,8 +153,8 @@ def _async_retry(attempts: int = 3, wait_min: float = 4.0, wait_max: float = 10.
             for attempt in range(1, retry_state.attempts + 1):
                 try:
                     return await func(*args, **kwargs)
-                except Exception:
-                    if attempt >= retry_state.attempts:
+                except Exception as error:
+                    if attempt >= retry_state.attempts or _is_final(error):
                         raise
                     sleep_fn = retry_state.sleep or asyncio.sleep
                     delay = min(
@@ -369,6 +392,10 @@ class LLMError(Exception):
     pass
 
 
+class _FinalError(LLMError):
+    """An answer that sending the page again can't change, such as a refusal."""
+
+
 class LLM:
     _IMAGE_ANALYSIS_PROMPT = None
     _MD_PROMPT_TEMPLATE = None
@@ -429,6 +456,10 @@ class LLM:
         image_format: str = "png",
         **kwargs,
     ):
+        if not isinstance(model_name, str):
+            raise TypeError("`model_name` must be text, such as 'indra-tiny'")
+        if image_mode not in (None, "url", "base64"):
+            raise ValueError("`image_mode` must be 'url', 'base64' or None")
         self.model_name = model_name
         # Ollama adds a tag to the name, such as "glm-ocr:latest"
         self.ocr_prompt = OCR_PROMPTS.get(model_name.split(":")[0])
@@ -1251,23 +1282,30 @@ class LLM:
 
         A model can't know where a picture is kept, so an address it writes is made up,
         at times on another site. The real pictures are added afterwards. Pictures with
-        a `data:` address and text in code marks are kept. This tidies what models
-        usually write and is not a full clean-up of text from a PDF made to mislead.
+        a `data:` address and text in code marks are kept, and a link that the page itself
+        prints is put in code marks. This tidies what models usually write and is not a
+        full clean-up of text from a PDF made to mislead.
         """
         if "![" not in text and "<img" not in text.lower():
             return text
         patterns = _get_patterns()
         code = []
+        printed = "".join(PRINTED_TEXT.get().split())
 
         def hide(match) -> str:
             code.append(match.group(0))
             return f"\x00{len(code) - 1}\x00"
 
         def unless_data(match) -> str:
-            inside = match.group(0)[2:]
+            whole = match.group(0)
             address = match.group(1).lstrip(" <").lower()
-            keep = address.startswith("data:") and "![" not in inside
-            return match.group(0) if keep else ""
+            if address.startswith("data:") and "![" not in whole[2:]:
+                return whole
+            link = whole.rstrip("\n")
+            # In code marks the printed link is shown as text and loads nothing
+            if printed and "`" not in link and "".join(link.split()) in printed:
+                return f"`{link}`{whole[len(link):]}"
+            return ""
 
         text = patterns["code"].sub(hide, text.replace("\x00", ""))
         text = patterns["model_img"].sub(unless_data, text)
@@ -1355,18 +1393,7 @@ class LLM:
                 keep_alive=self.keep_alive,
             )
 
-        try:
-            response = await ask(prompt)
-
-            if response.get("done_reason") == "length" and self.ocr_retry_prompt:
-                # DeepSeek-OCR repeats itself up to the limit on some pages, mostly scans
-                again = await ask(self.ocr_retry_prompt)
-                if again.get("done_reason") != "length":
-                    response = again
-
-            if response.get("done_reason") == "length":
-                self._warn_incomplete("length")
-
+        def read(response) -> str:
             text = response["message"]["content"]
             if self.ocr_prompt is not None:
                 # DeepSeek-OCR leaves markers such as <|md_start|>, and \( \) round equations
@@ -1374,6 +1401,28 @@ class LLM:
                 text = patterns["ocr_marker"].sub("", text)
                 text = patterns["inline_math"].sub("$", text)
                 text = patterns["block_math"].sub("$$", text)
+            return text
+
+        try:
+            response = await ask(prompt)
+            text = read(response)
+
+            if self.ocr_retry_prompt and (
+                response.get("done_reason") == "length" or not text.strip()
+            ):
+                # DeepSeek-OCR repeats itself up to the limit on some pages, mostly scans,
+                # and answers some pages that it can read with nothing
+                again = await ask(self.ocr_retry_prompt)
+                if again.get("done_reason") != "length":
+                    response, text = again, read(again)
+
+            if response.get("done_reason") == "length":
+                self._warn_incomplete("length")
+            elif self.ocr_prompt is not None and not text.strip():
+                _get_logger().warning(
+                    "%s gave no text for this page. If the page is not empty, try another `dpi` or model.",
+                    self.model_name,
+                )
 
             return self._strip_code_fence(text)
         except Exception as e:
@@ -1424,7 +1473,7 @@ class LLM:
 
             choice = response.choices[0]
             if choice.message.content is None:
-                raise LLMError(choice.message.refusal or choice.finish_reason)
+                raise _FinalError(choice.message.refusal or choice.finish_reason)
             if choice.finish_reason in ("length", "content_filter"):
                 self._warn_incomplete(choice.finish_reason)
 
@@ -1466,7 +1515,7 @@ class LLM:
             reason = response.candidates and response.candidates[0].finish_reason
             finished = reason == self._genai.types.FinishReason.STOP
             if not text and not finished:
-                raise LLMError(f"no text returned, finish reason: {reason}")
+                raise _FinalError(f"no text returned, finish reason: {reason}")
             if not finished:
                 self._warn_incomplete(reason)
 
@@ -1504,7 +1553,9 @@ class LLM:
                 },
             )
             if response.is_error:
-                raise LLMError(f"{response.status_code} {response.text}")
+                error = LLMError(f"{response.status_code} {response.text}")
+                error.status_code = response.status_code
+                raise error
 
             # Each picture leaves a link to a file that was not sent back
             return _get_patterns()["mistral_img"].sub(

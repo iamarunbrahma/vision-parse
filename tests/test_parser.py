@@ -1,8 +1,10 @@
 import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
+import asyncio
 import base64
 import io
 import json
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -99,9 +101,10 @@ def test_picture_links_without_detailed_extraction(tmp_path, monkeypatch):
     pages = VisionParser(model_name=QWEN, image_mode="url").convert_pdf("pictures.pdf")
 
     assert pages[0].endswith(
-        "![image_1_1.png](image_1_1.png)\n\n![image_1_2.png](image_1_2.png)"
+        "![pictures_image_1_1.png](pictures_image_1_1.png)\n\n"
+        "![pictures_image_1_2.png](pictures_image_1_2.png)"
     )
-    width, height = Image.open("image_1_1.png").size
+    width, height = Image.open("pictures_image_1_1.png").size
     assert abs(width - 200 * 400 / 72) < 3 and abs(height - 100 * 400 / 72) < 3
 
 
@@ -183,7 +186,13 @@ def test_filled_form_fields_are_drawn(tmp_path, include_annotations, darkest):
 def four_pages(tmp_path):
     pdf = pdfium.PdfDocument.new()
     for _ in range(4):
-        pdf.new_page(200, 200)
+        # A black square, as a blank page is not sent to the model
+        page = pdf.new_page(200, 200)
+        square = pdfium.PdfImage.new(pdf)
+        square.set_bitmap(pdfium.PdfBitmap.from_pil(Image.new("RGB", (8, 8))))
+        square.set_matrix(pdfium.PdfMatrix().scale(20, 20).translate(90, 90))
+        page.insert_obj(square)
+        page.gen_content()
     pdf.save(tmp_path / "four_pages.pdf")
     return tmp_path / "four_pages.pdf"
 
@@ -645,7 +654,7 @@ def test_url_image_mode_leaves_no_orphan_files_on_api_error(tmp_path, monkeypatc
     with pytest.raises(VisionParserError, match="api down"):
         parser.convert_pdf("pic.pdf")
 
-    assert list(tmp_path.glob("image_*.png")) == []
+    assert list(tmp_path.glob("*.png")) == []
 
 
 def test_available_memory_detection_and_cgroup_stat_parsing(tmp_path):
@@ -712,3 +721,156 @@ def test_shared_parallel_indra_parser_never_races_same_reader(four_pages, monkey
         with ThreadPoolExecutor(4) as pool:
             results = list(pool.map(parser.convert_pdf, [four_pages] * 6))
         assert results == [["ok"] * 4] * 6
+
+
+def test_blank_page_is_not_sent_to_the_model(tmp_path, mock_ollama_client):
+    """Test that an empty page gives no text. A model asked to read one makes text up."""
+    pdf = pdfium.PdfDocument.new()
+    pdf.new_page(200, 200)
+    pdf.save(tmp_path / "blank.pdf")
+
+    for image_mode in (None, "url"):
+        parser = VisionParser(
+            model_name=QWEN, image_mode=image_mode, page_config=PDFPageConfig(dpi=36)
+        )
+        assert parser.convert_pdf(tmp_path / "blank.pdf") == [""]
+    mock_ollama_client.return_value.chat.assert_not_called()
+
+
+def test_conversion_works_without_stderr(four_pages, monkeypatch):
+    """Test that an app with no stderr, such as a windowed one, can convert a PDF."""
+    monkeypatch.setattr(sys, "stderr", None)
+    parser = VisionParser(model_name=QWEN, page_config=PDFPageConfig(dpi=36))
+
+    async def slow_page(*args):
+        # Longer than the time between two updates of the progress bar
+        await asyncio.sleep(0.15)
+        return "text"
+
+    parser.llm.generate_markdown = slow_page
+    assert parser.convert_pdf(four_pages) == ["text"] * 4
+
+
+def test_tqdm_disable_variable_still_hides_the_bar(four_pages):
+    """Test that the parser's own setting for the bar leaves `TQDM_DISABLE=1` in force."""
+    import subprocess
+
+    code = (
+        "import sys\n"
+        "from unittest.mock import MagicMock\n"
+        "indra = MagicMock()\n"
+        "indra.load.return_value.ocr.return_value = MagicMock(markdown='text')\n"
+        "sys.modules['indra_ocr'] = indra\n"
+        "from vision_parse import VisionParser\n"
+        "assert VisionParser().convert_pdf(sys.argv[1]) == ['text'] * 4\n"
+    )
+    for disable, shown in (("0", True), ("1", False)):
+        result = subprocess.run(
+            [sys.executable, "-c", code, str(four_pages)],
+            env={**os.environ, "TQDM_DISABLE": disable},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert ("Converting pages" in result.stderr) == shown
+
+
+def picture_pdf(name, pages=1):
+    pdf = pdfium.PdfDocument.new()
+    for _ in range(pages):
+        page = pdf.new_page(612, 792)
+        picture = pdfium.PdfImage.new(pdf)
+        picture.set_bitmap(
+            pdfium.PdfBitmap.from_pil(Image.effect_noise((200, 100), 60).convert("RGB"))
+        )
+        picture.set_matrix(pdfium.PdfMatrix().scale(200, 100).translate(60, 500))
+        page.insert_obj(picture)
+        page.gen_content()
+    pdf.save(name)
+
+
+def test_pictures_of_two_pdfs_in_one_folder_are_kept_apart(tmp_path, monkeypatch):
+    """Test that picture files carry the PDF's name, so a second PDF does not overwrite them."""
+    monkeypatch.chdir(tmp_path)
+    parser = VisionParser(
+        model_name=QWEN, image_mode="url", page_config=PDFPageConfig(dpi=72)
+    )
+    for name in ("first.pdf", "second report (2).pdf"):
+        picture_pdf(name)
+        pages = parser.convert_pdf(name)
+
+    link = "![second_report_2_image_1_1.png](second_report_2_image_1_1.png)"
+    assert pages[0].endswith(link)
+    assert sorted(path.name for path in tmp_path.glob("*.png")) == [
+        "first_image_1_1.png",
+        "second_report_2_image_1_1.png",
+    ]
+
+
+@pytest.mark.parametrize("enable_concurrency", [False, True])
+def test_indra_pictures_carry_the_pdf_name(tmp_path, monkeypatch, enable_concurrency):
+    """Test that the local path names pictures after the PDF, also from its worker threads."""
+    monkeypatch.chdir(tmp_path)
+    indra = MagicMock()
+    indra.load.return_value.ocr.return_value = MagicMock(markdown="text")
+    monkeypatch.setitem(sys.modules, "indra_ocr", indra)
+    picture_pdf("scan.pdf", pages=2)
+
+    parser = VisionParser(
+        model_name="indra-tiny",
+        image_mode="url",
+        page_config=PDFPageConfig(dpi=72),
+        enable_concurrency=enable_concurrency,
+        num_workers=2,
+    )
+    assert parser.convert_pdf("scan.pdf") == [
+        "text\n\n![scan_image_1_1.png](scan_image_1_1.png)",
+        "text\n\n![scan_image_2_1.png](scan_image_2_1.png)",
+    ]
+
+
+# A page that prints a picture link as text
+LINK_PDF = b"""%PDF-1.7
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 400 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>> endobj
+4 0 obj <</Length 63>> stream
+BT /F1 12 Tf 20 100 Td (![chart]\\(figures/chart.png\\)) Tj ET
+endstream endobj
+5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+trailer <</Root 1 0 R>>
+"""
+
+
+def test_picture_link_printed_on_the_page_is_kept(tmp_path, mock_ollama_client):
+    """Test that a picture link the page prints stays as text, and a made-up one goes."""
+    (tmp_path / "link.pdf").write_bytes(LINK_PDF)
+    answer = "Write ![chart](figures/chart.png) here.\n\n![Figure 1](figure1.png)"
+    mock_ollama_client.return_value.chat.return_value = {"message": {"content": answer}}
+
+    parser = VisionParser(model_name=QWEN, page_config=PDFPageConfig(dpi=72))
+    assert parser.convert_pdf(tmp_path / "link.pdf") == [
+        "Write `![chart](figures/chart.png)` here.\n\n"
+    ]
+
+
+def test_path_given_as_bytes(markdown_parser, four_pages):
+    """Test that a path in bytes, as `os.listdir(b".")` gives, is read as a PDF."""
+    markdown_parser.llm.generate_markdown = AsyncMock(return_value="text")
+    assert markdown_parser.convert_pdf(os.fsencode(four_pages)) == ["text"] * 4
+
+
+@pytest.mark.parametrize(
+    "options, error",
+    [
+        ({"page_config": {"dpi": 200}}, TypeError),
+        ({"num_workers": "4"}, TypeError),
+        ({"num_workers": 2.5}, TypeError),
+        ({"model_name": None}, TypeError),
+        ({"image_mode": "bogus"}, ValueError),
+    ],
+)
+def test_wrong_setting_is_refused_by_name(options, error):
+    """Test that a setting of the wrong kind is refused at once, with its name in the message."""
+    with pytest.raises(error, match=f"`{next(iter(options))}` must be"):
+        VisionParser(**{"model_name": QWEN, **options})

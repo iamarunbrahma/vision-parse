@@ -8,9 +8,11 @@ import cv2
 import httpx
 import numpy as np
 import ollama
-from google.genai import types
+import openai
+from google.genai import errors as genai_errors, types
 from vision_parse.constants import SUPPORTED_MODELS
 from vision_parse.llm import LLM, UnsupportedModelError, LLMError
+from vision_parse.utils import PRINTED_TEXT
 
 ANALYSIS = {
     "text_detected": "Yes",
@@ -675,6 +677,8 @@ async def test_gemini_empty_page(mock_client):
     with patch.object(LLM._gemini.retry, "sleep", AsyncMock()):
         with pytest.raises(LLMError, match="RECITATION"):
             await llm.generate_markdown("", None, 0)
+    # A blocked page stays blocked, so it is sent once
+    assert client.aio.models.generate_content.call_count == 2
 
 
 @pytest.mark.parametrize(
@@ -1003,3 +1007,131 @@ def test_indra_slots_respect_budget_and_cleanup_on_partial_failure(monkeypatch):
     # Worker #2 succeeded before worker #3 failed and must be shut down without leaking
     assert created[1][1].shutdown.call_count == 1
     llm2.close()
+
+
+def test_widen_table_headers_with_indented_rows():
+    """Test that rows a model starts with a space still count as rows of the table."""
+    table = (
+        "| Team | Morning |\n| --- | --- |\n | Lead | Count | Lead |\n | A | 1 | 2 |"
+    )
+    wide = "| Team | Morning |  |\n| --- | --- |---|\n | Lead | Count | Lead |\n | A | 1 | 2 |"
+    assert LLM._widen_table_headers(table) == wide
+
+
+# Pieces of its chat template that DeepSeek-OCR wrote in place of a page, or round one
+NOTHING = "</assistant>\n<|user|\n<|im_start|>user\n<|im_end|>"
+WRAPPED = (
+    "<|im_end|>assistant \r\n<|im_start|>user\n<|im_end|>user \r\n"
+    "<|im_start|>Page 12\n<|im_end|>\n</|im_start|>The assistant\nleft.<nl>"
+)
+
+
+@pytest.mark.asyncio
+async def test_deepseek_ocr_asks_again_after_an_empty_answer(mock_ollama_client):
+    """Test that DeepSeek-OCR gets its document prompt when it answers a page with nothing."""
+    chat = mock_ollama_client.return_value.chat
+    chat.side_effect = [
+        {"message": {"content": NOTHING}},
+        {"message": {"content": WRAPPED}},
+    ]
+    llm = make_llm(model_name="deepseek-ocr")
+
+    assert await llm.generate_markdown("", None, 0) == "Page 12\nThe assistant\nleft."
+    prompts = [call.kwargs["messages"][0]["content"] for call in chat.call_args_list]
+    assert prompts == ["Free OCR.", "<|grounding|>Convert the document to markdown."]
+
+
+@pytest.mark.asyncio
+async def test_deepseek_ocr_page_with_no_answer_logs_a_warning(
+    mock_ollama_client, caplog
+):
+    """Test that a page left empty by both prompts is reported, as it may hold text."""
+    chat = mock_ollama_client.return_value.chat
+    chat.return_value = {"message": {"content": NOTHING}}
+
+    assert (
+        await make_llm(model_name="deepseek-ocr").generate_markdown("", None, 0) == ""
+    )
+    assert chat.call_count == 2
+    assert "deepseek-ocr gave no text" in caplog.text
+
+
+def openai_failure(status):
+    response = httpx.Response(status, request=httpx.Request("POST", "https://x.test"))
+    return openai.APIStatusError("refused", response=response, body=None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure, calls",
+    [
+        # A wrong key and a refusal stay the same however often they are sent
+        ({"side_effect": openai_failure(401)}, 1),
+        (
+            {
+                "return_value": MagicMock(
+                    choices=[
+                        MagicMock(message=MagicMock(content=None, refusal="refused"))
+                    ]
+                )
+            },
+            1,
+        ),
+        ({"side_effect": openai_failure(429)}, 3),
+        ({"side_effect": TimeoutError("refused")}, 3),
+    ],
+)
+@patch("openai.AsyncOpenAI")
+async def test_openai_error_is_sent_again_only_if_that_can_help(
+    MockAsyncOpenAI, failure, calls
+):
+    client = AsyncMock()
+    MockAsyncOpenAI.return_value = client
+    client.chat.completions.create = AsyncMock(**failure)
+    llm = make_llm(model_name="gpt-4o", api_key="test-key")
+
+    with patch.object(LLM._openai.retry, "sleep", AsyncMock()):
+        with pytest.raises(LLMError, match="refused"):
+            await llm.generate_markdown("", None, 0)
+    assert client.chat.completions.create.call_count == calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, calls", [(401, 1), (429, 3), (500, 3)])
+@patch("httpx.AsyncClient.post")
+async def test_mistral_error_is_sent_again_only_if_that_can_help(
+    mock_post, status, calls
+):
+    mock_post.return_value = httpx.Response(status, text="refused")
+    llm = make_llm(model_name="mistral-ocr-latest", api_key="test-key")
+
+    with patch.object(LLM._mistral.retry, "sleep", AsyncMock()):
+        with pytest.raises(LLMError, match=f"{status} refused"):
+            await llm.generate_markdown("", None, 0)
+    assert mock_post.call_count == calls
+
+
+@pytest.mark.asyncio
+@patch("google.genai.Client")
+async def test_gemini_wrong_key_is_sent_once(mock_client):
+    client = mock_client.return_value
+    client.aio = AsyncMock()
+    client.aio.models.generate_content.side_effect = genai_errors.ClientError(
+        401, {"error": {"message": "API key not valid"}}
+    )
+    llm = make_llm(model_name="gemini-3.5-flash-lite", api_key="test-key")
+
+    with patch.object(LLM._gemini.retry, "sleep", AsyncMock()):
+        with pytest.raises(LLMError, match="API key not valid"):
+            await llm.generate_markdown("", None, 0)
+    assert client.aio.models.generate_content.call_count == 1
+
+
+def test_picture_link_in_code_marks_when_the_page_prints_it():
+    """Test that a printed picture link is kept in code marks, where it loads nothing."""
+    token = PRINTED_TEXT.set("Write ![chart](figures/\nchart.png) and `x`.")
+    try:
+        text = "![chart](figures/chart.png)\n\n![made up](figures/other.png)\nEnd"
+        assert LLM._drop_model_pictures(text) == "`![chart](figures/chart.png)`\n\nEnd"
+    finally:
+        PRINTED_TEXT.reset(token)

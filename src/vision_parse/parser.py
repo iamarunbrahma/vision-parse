@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from numbers import Integral
 import os
+import sys
 from threading import Event, Lock
 
 from .llm import LLM
 from .utils import (
+    PICTURE_PREFIX,
+    PRINTED_TEXT,
     get_available_memory_bytes,
     get_default_num_workers,
     get_picture_boxes,
@@ -28,6 +32,22 @@ def _get_logger():
 
         _LOGGER = logging.getLogger(__name__)
     return _LOGGER
+
+
+def _bar_options() -> dict:
+    """Switch the progress bar off in an app with no stderr, such as a windowed one, where it fails."""
+    # Nothing is passed otherwise, as that would overrule the `TQDM_DISABLE` variable
+    return {"disable": True} if sys.stderr is None else {}
+
+
+def _picture_prefix(pdf_path: str) -> str:
+    """Give the start of a PDF's picture file names, so two PDFs in one folder keep their own."""
+    import re
+
+    name = os.path.splitext(os.path.basename(pdf_path))[0]
+    # A space or a bracket would break the markdown link to the file
+    name = re.sub(r"[^\w.-]+", "_", name).strip("_.")
+    return f"{name}_" if name else ""
 
 
 class PDFPageConfig:
@@ -109,6 +129,10 @@ class VisionParser:
         **kwargs,
     ):
         """Initialize parser with PDFPageConfig and LLM configuration."""
+        if page_config is not None and not isinstance(page_config, PDFPageConfig):
+            raise TypeError("`page_config` must be a `PDFPageConfig`")
+        if num_workers is not None and not isinstance(num_workers, Integral):
+            raise TypeError("`num_workers` must be a whole number")
         self.page_config = page_config or PDFPageConfig()
         self.num_workers = (
             num_workers if num_workers is not None else get_default_num_workers()
@@ -190,6 +214,28 @@ class VisionParser:
             )
         return scale
 
+    @staticmethod
+    def _printed_text(page) -> str:
+        """Give the page's own text if it prints a picture link, to tell it from a made-up one."""
+        try:
+            textpage = page.get_textpage()
+            try:
+                text = textpage.get_text_bounded()
+            finally:
+                textpage.close()
+        except Exception:
+            return ""
+        return text if isinstance(text, str) and "![" in text else ""
+
+    @staticmethod
+    def _is_blank(image) -> bool:
+        """Tell whether a page is one flat colour. A vision model makes up text for such a page."""
+        if not isinstance(getattr(image, "ndim", None), int):
+            return False
+        first = image[0, 0]
+        # A few pixels rule out most pages, so only a page that passes is compared in full
+        return bool((image[::16, ::16] == first).all() and (image == first).all())
+
     def _render_page_for_api(self, pdf_document, page_number: int, stop: Event):
         """Render a PDF page under _PDFIUM_LOCK and detach pixel buffers quickly."""
         with _PDFIUM_LOCK:
@@ -198,6 +244,7 @@ class VisionParser:
             page = pdf_document.get_page(page_number)
             bitmap = None
             try:
+                printed_text = self._printed_text(page)
                 scale = self._compute_scale(page, page_number)
                 # Render directly into RGB when image_mode is off to avoid BGR->RGB swizzle under the lock
                 rev = self.llm.image_mode is None
@@ -212,11 +259,11 @@ class VisionParser:
                     raw = bitmap.to_numpy()
                     # Fast 1ms memcpy for real PdfBitmap; fall back to to_pil() for mocked bitmaps
                     if isinstance(getattr(raw, "ndim", None), int) and raw.ndim >= 2:
-                        return raw.copy(), None, None, False
+                        return raw.copy(), None, None, False, printed_text
                     pil_image = bitmap.to_pil()
                     if getattr(bitmap, "mode", None) in ("RGBA", "RGBX", "L"):
                         pil_image = pil_image.copy()
-                    return pil_image, None, None, False
+                    return pil_image, None, None, False, printed_text
 
                 import numpy as np
 
@@ -224,13 +271,25 @@ class VisionParser:
                 if isinstance(getattr(raw, "ndim", None), int) and raw.ndim >= 2:
                     # Single 45 MB copy shared for encoding and picture cropping (no extra to_pil() copy)
                     page_image = raw.copy()
-                    return page_image, page_image, get_picture_boxes(page, bitmap), True
+                    return (
+                        page_image,
+                        page_image,
+                        get_picture_boxes(page, bitmap),
+                        True,
+                        printed_text,
+                    )
 
                 pil_image = bitmap.to_pil()
                 if getattr(bitmap, "mode", None) in ("RGBA", "RGBX", "L"):
                     pil_image = pil_image.copy()
                 page_image = np.array(raw, copy=True)
-                return pil_image, page_image, get_picture_boxes(page, bitmap), False
+                return (
+                    pil_image,
+                    page_image,
+                    get_picture_boxes(page, bitmap),
+                    False,
+                    printed_text,
+                )
             finally:
                 if bitmap is not None:
                     bitmap.close()
@@ -278,22 +337,27 @@ class VisionParser:
 
     def _draw_page(self, pdf_document, page_number: int, stop: Event):
         """Draw a page as a base64-encoded image, plus array and picture boxes for image_mode."""
-        image_obj, page_image, picture_boxes, is_bgr = self._render_page_for_api(
-            pdf_document, page_number, stop
+        image_obj, page_image, picture_boxes, is_bgr, printed_text = (
+            self._render_page_for_api(pdf_document, page_number, stop)
         )
+        # A `generate_markdown` of the caller's own still gets every page
+        if "generate_markdown" not in self.llm.__dict__ and self._is_blank(image_obj):
+            return None, None, None, ""
         base64_encoded = self._encode_image(image_obj, is_bgr=is_bgr)
-        return base64_encoded, page_image, picture_boxes
+        return base64_encoded, page_image, picture_boxes, printed_text
 
     def _draw_page_prepared(self, pdf_document, page_number: int, stop: Event):
         """Render, encode, and crop any pictures so the 45 MB full page array is freed before API I/O."""
-        image_obj, page_image, picture_boxes, is_bgr = self._render_page_for_api(
-            pdf_document, page_number, stop
+        image_obj, page_image, picture_boxes, is_bgr, printed_text = (
+            self._render_page_for_api(pdf_document, page_number, stop)
         )
+        if self._is_blank(image_obj):
+            return None, None, ""
         base64_encoded = self._encode_image(image_obj, is_bgr=is_bgr)
         del image_obj
         prepared = self.llm._prepare_pictures(page_image, page_number, picture_boxes)
         del page_image, picture_boxes
-        return base64_encoded, prepared
+        return base64_encoded, prepared, printed_text
 
     def _render_page_for_local(self, pdf_document, page_number: int, stop: Event):
         """Render a page directly to a numpy array for Indra/Paddle (zero PNG/base64 round-trip)."""
@@ -361,6 +425,7 @@ class VisionParser:
 
         with _PDFIUM_LOCK:
             pdf_document = pdfium.PdfDocument(pdf_path)
+        prefix_token = PICTURE_PREFIX.set(_picture_prefix(pdf_path))
         try:
             with _PDFIUM_LOCK:
                 if self.page_config.include_annotations:
@@ -389,6 +454,7 @@ class VisionParser:
                 with _tqdm.tqdm(
                     total=total_pages,
                     desc="Converting pages in PDF file into markdown format",
+                    **_bar_options(),
                 ) as pbar:
                     for page_number in range(total_pages):
                         if stop.is_set():
@@ -422,6 +488,7 @@ class VisionParser:
 
             # Parallel pipelined Indra OCR: main thread renders 1 page ahead while workers run ONNX
             from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+            from contextvars import copy_context
             from queue import Queue
 
             slots = self.llm._get_indra_slots(workers)
@@ -452,6 +519,7 @@ class VisionParser:
                 with _tqdm.tqdm(
                     total=total_pages,
                     desc="Converting pages in PDF file into markdown format",
+                    **_bar_options(),
                 ) as pbar:
                     try:
                         for page_number in range(total_pages):
@@ -472,8 +540,14 @@ class VisionParser:
                                 stop.set()
                                 break
 
+                            # A worker thread starts without the picture prefix set above
                             fut = pool.submit(
-                                ocr_page, page_number, gray, page_image, picture_boxes
+                                copy_context().run,
+                                ocr_page,
+                                page_number,
+                                gray,
+                                page_image,
+                                picture_boxes,
                             )
                             in_flight[fut] = page_number
 
@@ -522,6 +596,7 @@ class VisionParser:
 
             return [r for r in results if r is not None]
         finally:
+            PICTURE_PREFIX.reset(prefix_token)
             with _PDFIUM_LOCK:
                 pdf_document.close()
 
@@ -562,13 +637,21 @@ class VisionParser:
             if not custom_generate and self.llm.image_mode is not None:
                 if render_sem is not None:
                     async with render_sem:
-                        base64_encoded, prepared = await asyncio.to_thread(
-                            self._draw_page_prepared, pdf_document, page_number, stop
+                        base64_encoded, prepared, printed_text = (
+                            await asyncio.to_thread(
+                                self._draw_page_prepared,
+                                pdf_document,
+                                page_number,
+                                stop,
+                            )
                         )
                 else:
-                    base64_encoded, prepared = await asyncio.to_thread(
+                    base64_encoded, prepared, printed_text = await asyncio.to_thread(
                         self._draw_page_prepared, pdf_document, page_number, stop
                     )
+                if base64_encoded is None:
+                    return ""
+                PRINTED_TEXT.set(printed_text)
                 markdown_content = await self.llm._generate_markdown_core(
                     base64_encoded, page_number
                 )
@@ -578,13 +661,20 @@ class VisionParser:
 
             if render_sem is not None:
                 async with render_sem:
-                    base64_encoded, page_image, picture_boxes = await asyncio.to_thread(
-                        self._draw_page, pdf_document, page_number, stop
+                    base64_encoded, page_image, picture_boxes, printed_text = (
+                        await asyncio.to_thread(
+                            self._draw_page, pdf_document, page_number, stop
+                        )
                     )
             else:
-                base64_encoded, page_image, picture_boxes = await asyncio.to_thread(
-                    self._draw_page, pdf_document, page_number, stop
+                base64_encoded, page_image, picture_boxes, printed_text = (
+                    await asyncio.to_thread(
+                        self._draw_page, pdf_document, page_number, stop
+                    )
                 )
+            if base64_encoded is None:
+                return ""
+            PRINTED_TEXT.set(printed_text)
             return await self.llm.generate_markdown(
                 base64_encoded, page_image, page_number, picture_boxes
             )
@@ -602,6 +692,7 @@ class VisionParser:
         batch_size = self.num_workers if self.enable_concurrency else 1
         with _PDFIUM_LOCK:
             pdf_document = pdfium.PdfDocument(pdf_path)
+        prefix_token = PICTURE_PREFIX.set(_picture_prefix(pdf_path))
         try:
             with _PDFIUM_LOCK:
                 if self.page_config.include_annotations:
@@ -622,6 +713,7 @@ class VisionParser:
                 with _tqdm.tqdm(
                     total=total_pages,
                     desc="Converting pages in PDF file into markdown format",
+                    **_bar_options(),
                 ) as pbar:
                     if batch_size == 1:
                         converted_pages: list[str] = []
@@ -703,12 +795,13 @@ class VisionParser:
 
             return [r for r in results if r is not None]
         finally:
+            PICTURE_PREFIX.reset(prefix_token)
             with _PDFIUM_LOCK:
                 pdf_document.close()
 
     def convert_pdf(self, pdf_path) -> list[str]:
         """Convert all pages in the given PDF file to markdown text."""
-        path_str = os.fspath(pdf_path)
+        path_str = os.fsdecode(pdf_path)
 
         if not os.path.isfile(path_str):
             raise FileNotFoundError(f"PDF file not found: {pdf_path}")

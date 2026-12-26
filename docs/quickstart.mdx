@@ -116,7 +116,7 @@ with VisionParser(model_name="paddleocr-vl") as parser:
 
 Set `image_mode` to keep pictures found on each page:
 
-- `image_mode="url"` saves extracted figures as `image_<page>_<number>.png` in the current working directory and appends markdown links. Convert each PDF in its own directory so filenames do not collide.
+- `image_mode="url"` saves extracted figures as `<pdf name>_image_<page>_<number>.png` in the current working directory and appends markdown links. PDFs with the same file name share picture names, so convert those in separate directories.
 - `image_mode="base64"` embeds each figure directly as a `data:image/png;base64,...` link.
 - `image_mode=None` (default) skips image extraction.
 
