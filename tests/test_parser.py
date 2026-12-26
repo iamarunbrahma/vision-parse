@@ -765,10 +765,11 @@ def test_tqdm_disable_variable_still_hides_the_bar(four_pages):
         "from vision_parse import VisionParser\n"
         "assert VisionParser().convert_pdf(sys.argv[1]) == ['text'] * 4\n"
     )
-    for disable, shown in (("0", True), ("1", False)):
+    env = {k: v for k, v in os.environ.items() if k != "TQDM_DISABLE"}
+    for setting, shown in (({}, True), ({"TQDM_DISABLE": "1"}, False)):
         result = subprocess.run(
             [sys.executable, "-c", code, str(four_pages)],
-            env={**os.environ, "TQDM_DISABLE": disable},
+            env={**env, **setting},
             capture_output=True,
             text=True,
             check=True,
