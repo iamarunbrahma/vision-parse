@@ -30,6 +30,9 @@ class ModelDetector:
                 model_name = model.get("model")
                 if model_name and self.is_vision_capable(model_name):
                     vision_models.add(model_name)
+        except ConnectionError:
+            # Ollama did not answer: the error for an unknown model says so
+            raise
         except Exception as e:
             _logger.warning(f"Failed to list models: {e}")
 

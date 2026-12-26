@@ -107,8 +107,13 @@ class UnsupportedFileError(Exception):
 class VisionParserError(Exception):
     """Custom exception for handling Markdown Parser errors."""
 
-    # Markdown of the pages before the one that failed
-    converted_pages: list[str] = []
+    def __init__(self, *args):
+        super().__init__(*args)
+        # Markdown of the pages before the one that failed
+        self.converted_pages: list[str] = []
+        # Markdown of every page that was finished, by page number (from 1). With
+        # `enable_concurrency`, this can hold pages after the one that failed
+        self.finished_pages: dict[int, str] = {}
 
 
 class VisionParser:
@@ -130,6 +135,7 @@ class VisionParser:
         extraction_complexity: bool = False,
         enable_concurrency: bool = False,
         num_workers: int | None = None,
+        skip_failed_pages: bool = False,
         **kwargs,
     ):
         """Initialize parser with PDFPageConfig and LLM configuration."""
@@ -142,6 +148,9 @@ class VisionParser:
             num_workers if num_workers is not None else get_default_num_workers()
         )
         self.enable_concurrency = enable_concurrency
+        self.skip_failed_pages = skip_failed_pages
+        # Why each failed page of the latest `convert_pdf` failed, by page number (from 1)
+        self.failed_pages: dict[int, str] = {}
 
         if enable_concurrency and self.num_workers < 1:
             raise ValueError("`num_workers` must be 1 or more")
@@ -426,6 +435,32 @@ class VisionParser:
             and "_convert_page" not in self.__dict__
         )
 
+    def _pages_or_error(
+        self, results: list[str | None], errors: dict[int, BaseException]
+    ) -> list[str]:
+        """Return the pages of a run, or raise the error of the first page that failed."""
+        self.failed_pages = {n + 1: str(errors[n]) for n in sorted(errors)}
+        # Skipping is for the odd bad page: when no page worked, the error is the answer
+        if errors and (not self.skip_failed_pages or len(errors) == len(results)):
+            first_failed = min(errors)
+            err = errors[first_failed]
+            if isinstance(err, VisionParserError):
+                err.converted_pages = [
+                    results[i] for i in range(first_failed) if results[i] is not None
+                ]
+                err.finished_pages = {
+                    i + 1: page for i, page in enumerate(results) if page is not None
+                }
+            raise err
+
+        for page_number, reason in self.failed_pages.items():
+            _get_logger().warning("Page %d is left empty. %s", page_number, reason)
+        return [
+            "" if i in errors else page
+            for i, page in enumerate(results)
+            if i in errors or page is not None
+        ]
+
     def _convert_document_local(self, pdf_path: str, stop: Event) -> list[str]:
         """Direct synchronous conversion for Indra/Paddle with zero PNG/base64 or asyncio overhead."""
         import pypdfium2 as pdfium
@@ -456,9 +491,11 @@ class VisionParser:
             )
             use_parallel_indra = workers > 1
 
+            results: list[str | None] = [None] * total_pages
+            errors: dict[int, BaseException] = {}
+
             if not use_parallel_indra:
                 self.llm._ensure_initialized()
-                converted_pages: list[str] = []
                 with _tqdm.tqdm(
                     total=total_pages,
                     desc="Converting pages in PDF file into markdown format",
@@ -478,22 +515,22 @@ class VisionParser:
                                 raw_md = self.llm._indra_from_array(model_img)
                             else:
                                 raw_md = self.llm._paddle_from_array(model_img)
-                            page_md = self.llm._postprocess_markdown(
+                            results[page_number] = self.llm._postprocess_markdown(
                                 raw_md, page_image, page_number, picture_boxes
                             )
                             del model_img, page_image, picture_boxes
                         except VisionParserError as e:
-                            e.converted_pages = converted_pages
-                            raise
+                            errors[page_number] = e
                         except Exception as e:
                             err = VisionParserError(
                                 f"Failed to convert page {page_number + 1}: {str(e)}"
                             )
-                            err.converted_pages = converted_pages
-                            raise err from e
-                        converted_pages.append(page_md)
+                            err.__cause__ = e
+                            errors[page_number] = err
+                        if errors and not self.skip_failed_pages:
+                            break
                         pbar.update(1)
-                return converted_pages
+                return self._pages_or_error(results, errors)
 
             # Parallel pipelined Indra OCR: main thread renders 1 page ahead while workers run ONNX
             from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -505,8 +542,6 @@ class VisionParser:
             for slot in slots:
                 slot_pool.put(slot)
 
-            results: list[str | None] = [None] * total_pages
-            errors: dict[int, BaseException] = {}
             # Keep only 1 extra rendered page queued so memory stays bounded on large PDFs
             max_in_flight = len(slots) + 1
 
@@ -532,7 +567,7 @@ class VisionParser:
                 ) as pbar:
                     try:
                         for page_number in range(total_pages):
-                            if stop.is_set() or errors:
+                            if stop.is_set() or (errors and not self.skip_failed_pages):
                                 break
                             try:
                                 gray, page_image, picture_boxes = (
@@ -546,6 +581,9 @@ class VisionParser:
                                 )
                                 err.__cause__ = e
                                 errors[page_number] = err
+                                if self.skip_failed_pages:
+                                    pbar.update(1)
+                                    continue
                                 stop.set()
                                 break
 
@@ -573,7 +611,8 @@ class VisionParser:
                                         )
                                         err.__cause__ = e
                                         errors[pnum] = err
-                                        stop.set()
+                                        if not self.skip_failed_pages:
+                                            stop.set()
                                     pbar.update(1)
                     finally:
                         while in_flight:
@@ -592,18 +631,7 @@ class VisionParser:
                                         errors[pnum] = err
                                 pbar.update(1)
 
-            if errors:
-                first_failed = min(errors)
-                err = errors[first_failed]
-                if isinstance(err, VisionParserError):
-                    err.converted_pages = [
-                        results[i]
-                        for i in range(first_failed)
-                        if results[i] is not None
-                    ]
-                raise err
-
-            return [r for r in results if r is not None]
+            return self._pages_or_error(results, errors)
         finally:
             PICTURE_PREFIX.reset(prefix_token)
             with _PDFIUM_LOCK:
@@ -725,20 +753,19 @@ class VisionParser:
                     **_bar_options(),
                 ) as pbar:
                     if batch_size == 1:
-                        converted_pages: list[str] = []
-                        try:
-                            for page_number in range(total_pages):
-                                if stop.is_set():
-                                    break
-                                page_md = await self._convert_page(
+                        for page_number in range(total_pages):
+                            if stop.is_set():
+                                break
+                            try:
+                                results[page_number] = await self._convert_page(
                                     pdf_document, page_number, stop
                                 )
-                                converted_pages.append(page_md)
-                                pbar.update(1)
-                            return converted_pages
-                        except VisionParserError as e:
-                            e.converted_pages = converted_pages
-                            raise
+                            except VisionParserError as e:
+                                errors[page_number] = e
+                                if not self.skip_failed_pages:
+                                    break
+                            pbar.update(1)
+                        return self._pages_or_error(results, errors)
 
                     async def run_page(page_number: int) -> None:
                         nonlocal first_error_page
@@ -753,7 +780,7 @@ class VisionParser:
                             )
                         except Exception as exc:
                             errors[page_number] = exc
-                            if (
+                            if not self.skip_failed_pages and (
                                 first_error_page is None
                                 or page_number < first_error_page
                             ):
@@ -791,18 +818,7 @@ class VisionParser:
                     finally:
                         render_var.reset(render_token)
 
-            if errors:
-                first_failed = min(errors)
-                err = errors[first_failed]
-                if isinstance(err, VisionParserError):
-                    err.converted_pages = [
-                        results[i]
-                        for i in range(first_failed)
-                        if results[i] is not None
-                    ]
-                raise err
-
-            return [r for r in results if r is not None]
+            return self._pages_or_error(results, errors)
         finally:
             PICTURE_PREFIX.reset(prefix_token)
             with _PDFIUM_LOCK:
@@ -810,6 +826,7 @@ class VisionParser:
 
     def convert_pdf(self, pdf_path) -> list[str]:
         """Convert all pages in the given PDF file to markdown text."""
+        self.failed_pages = {}
         path_str = os.fsdecode(pdf_path)
 
         if not os.path.isfile(path_str):

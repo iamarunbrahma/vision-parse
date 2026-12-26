@@ -70,6 +70,9 @@ def discover_ollama_vision_models(host: str | None = None) -> dict[str, str]:
         vision_models = detector.get_vision_models()
 
         return {model: "ollama" for model in vision_models}
+    except ConnectionError:
+        # Ollama did not answer: the caller says so, as no models is not the same thing
+        raise
     except Exception:
         return {}
     finally:

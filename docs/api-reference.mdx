@@ -39,6 +39,7 @@ class VisionParser:
         extraction_complexity: bool = False,  # deprecated alias for detailed_extraction
         enable_concurrency: bool = False,
         num_workers: int | None = None,
+        skip_failed_pages: bool = False,
         **kwargs,
     )
 ```
@@ -60,6 +61,7 @@ class VisionParser:
 | `detailed_extraction` | `False` | Runs a JSON layout-inspection pass before markdown generation (ignored by OCR-only models) |
 | `enable_concurrency` | `False` | Processes multiple pages in parallel (bounded automatically by available RAM for local models) |
 | `num_workers` | `None` | Worker limit when `enable_concurrency=True` (must be `>= 1`); auto-detected from CPU/GPU and RAM when `None` |
+| `skip_failed_pages` | `False` | Leaves a page that fails as an empty string and converts the rest, instead of raising `VisionParserError`. The reasons are in `parser.failed_pages` |
 | `**kwargs` | `{}` | Forwarded to the active provider (`indra_ocr.load`, `PaddleOCRVL`, Ollama `options`, OpenAI `chat.completions.create` / `beta.chat.completions.parse`, Gemini `GenerateContentConfig`, or Mistral JSON payload) |
 
 ### Methods
@@ -70,7 +72,13 @@ Converts every page in `pdf_path` (`str` or `os.PathLike`) and returns one markd
 
 - Raises `FileNotFoundError` if the path does not exist or is not a file.
 - Raises `UnsupportedFileError` if the file extension is not `.pdf`.
-- Raises `VisionParserError` if rendering or model extraction fails on a page. Earlier pages are preserved in `err.converted_pages`.
+- Raises `VisionParserError` if rendering or model extraction fails on a page. Earlier pages are preserved in `err.converted_pages`, and every finished page, by page number, in `err.finished_pages`.
+- With `skip_failed_pages=True`, a failed page is returned as an empty string, a warning is logged, and the other pages are converted. `VisionParserError` is still raised when no page could be converted.
+- Blocks until the PDF is done. In async code, call it with `await asyncio.to_thread(parser.convert_pdf, pdf_path)` so the event loop is not held up.
+
+#### `failed_pages`
+
+`dict[int, str]` with the reason for each page that failed in the latest `convert_pdf` call, by page number (from 1). Empty when every page worked. It belongs to the parser: if you convert several PDFs at once and read it, use one parser per thread.
 
 #### `close(unload_model: bool = False) -> None`
 
@@ -108,9 +116,9 @@ Includes `model_dump() -> dict` returning `{"dpi": ..., "include_annotations": .
 
 | Exception | When it is raised |
 |:---|:---|
-| `VisionParserError` | Conversion failed on a page or document; inspect `err.converted_pages` (`list[str]`) for pages completed before the failure |
+| `VisionParserError` | Conversion failed on a page or document; inspect `err.converted_pages` (`list[str]`) for pages completed before the failure, or `err.finished_pages` (`dict[int, str]`, by page number from 1) for every completed page |
 | `UnsupportedFileError` | Input path does not end with `.pdf` |
-| `UnsupportedModelError` | `model_name` is not in `SUPPORTED_MODELS` and was not found as a vision model in Ollama |
+| `UnsupportedModelError` | `model_name` is not in `SUPPORTED_MODELS` and was not found as a vision model in Ollama, or Ollama could not be reached to check |
 | `LLMError` | Missing provider configuration/API key, failed model download/load, or failed model API/OCR call |
 | `ImageExtractionError` | Picture cropping or encoding failed (logged as a warning by `VisionParser`, raised directly when calling `ImageData` helpers) |
 

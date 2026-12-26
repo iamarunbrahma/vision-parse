@@ -228,6 +228,124 @@ def test_failed_page_keeps_the_pages_before_it(four_pages, enable_concurrency):
     assert exc_info.value.converted_pages == ["Page 1", "Page 2"]
 
 
+def test_failed_page_keeps_the_pages_finished_after_it(four_pages):
+    parser = VisionParser(model_name=QWEN, enable_concurrency=True, num_workers=4)
+    finished = []
+
+    async def page_2_fails_last(base64_encoded, page_image, page_number, boxes):
+        if page_number == 1:
+            while len(finished) < 3:
+                await asyncio.sleep(0)
+            raise ValueError("no answer")
+        finished.append(page_number)
+        return f"Page {page_number + 1}"
+
+    parser.llm.generate_markdown = page_2_fails_last
+    with pytest.raises(VisionParserError) as exc_info:
+        parser.convert_pdf(four_pages)
+    assert exc_info.value.converted_pages == ["Page 1"]
+    assert exc_info.value.finished_pages == {1: "Page 1", 3: "Page 3", 4: "Page 4"}
+
+
+def test_failed_page_lists_the_finished_pages_one_at_a_time(four_pages):
+    parser = VisionParser(model_name=QWEN)
+
+    async def fail_on_page_3(base64_encoded, page_image, page_number, boxes):
+        if page_number == 2:
+            raise ValueError("no answer")
+        return f"Page {page_number + 1}"
+
+    parser.llm.generate_markdown = fail_on_page_3
+    with pytest.raises(VisionParserError) as exc_info:
+        parser.convert_pdf(four_pages)
+    assert exc_info.value.finished_pages == {1: "Page 1", 2: "Page 2"}
+
+
+def test_each_error_has_its_own_pages():
+    first, second = VisionParserError("a"), VisionParserError("b")
+    first.converted_pages.append("Page 1")
+    first.finished_pages[1] = "Page 1"
+    assert second.converted_pages == []
+    assert second.finished_pages == {}
+
+
+@pytest.mark.parametrize("enable_concurrency", [True, False])
+def test_failed_page_is_skipped_when_asked(four_pages, enable_concurrency, caplog):
+    parser = VisionParser(
+        model_name=QWEN,
+        enable_concurrency=enable_concurrency,
+        num_workers=4,
+        skip_failed_pages=True,
+    )
+
+    async def fail_on_page_3(base64_encoded, page_image, page_number, boxes):
+        if page_number == 2:
+            raise ValueError("no answer")
+        return f"Page {page_number + 1}"
+
+    parser.llm.generate_markdown = fail_on_page_3
+    assert parser.convert_pdf(four_pages) == ["Page 1", "Page 2", "", "Page 4"]
+    assert parser.failed_pages == {3: "Failed to convert page 3: no answer"}
+    assert "Page 3 is left empty. Failed to convert page 3: no answer" in caplog.text
+
+    async def every_page_works(base64_encoded, page_image, page_number, boxes):
+        return f"Page {page_number + 1}"
+
+    parser.llm.generate_markdown = every_page_works
+    parser.convert_pdf(four_pages)
+    assert parser.failed_pages == {}
+
+
+@pytest.mark.parametrize("enable_concurrency", [True, False])
+def test_skipping_still_fails_when_no_page_works(four_pages, enable_concurrency):
+    parser = VisionParser(
+        model_name=QWEN,
+        enable_concurrency=enable_concurrency,
+        num_workers=4,
+        skip_failed_pages=True,
+    )
+
+    async def fail(base64_encoded, page_image, page_number, boxes):
+        raise ValueError("wrong key")
+
+    parser.llm.generate_markdown = fail
+    with pytest.raises(VisionParserError) as exc_info:
+        parser.convert_pdf(four_pages)
+    assert str(exc_info.value) == "Failed to convert page 1: wrong key"
+    assert sorted(parser.failed_pages) == [1, 2, 3, 4]
+
+
+@pytest.mark.parametrize("enable_concurrency", [False, True])
+def test_indra_failed_page_is_skipped_when_asked(
+    four_pages, monkeypatch, enable_concurrency
+):
+    indra = MagicMock()
+    counter = {"n": 0}
+
+    def fail_on_third(image):
+        counter["n"] += 1
+        if counter["n"] == 3:
+            raise RuntimeError("boom")
+        return MagicMock(markdown=f"OK {counter['n']}")
+
+    indra.load.return_value.ocr.side_effect = fail_on_third
+    monkeypatch.setitem(sys.modules, "indra_ocr", indra)
+
+    parser = VisionParser(
+        page_config=PDFPageConfig(dpi=36),
+        model_name="indra-tiny",
+        enable_concurrency=enable_concurrency,
+        num_workers=2,
+        skip_failed_pages=True,
+    )
+    pages = parser.convert_pdf(four_pages)
+    assert len(pages) == 4
+    (failed,) = parser.failed_pages
+    assert pages[failed - 1] == ""
+    assert parser.failed_pages[failed].endswith("Indra Model processing failed: boom")
+    assert all(page.startswith("OK") for page in pages if page)
+
+
 def test_convert_pdf_integration(markdown_parser, pdf_path):
     """Integration test for PDF to markdown conversion."""
     converted_pages = markdown_parser.convert_pdf(pdf_path)

@@ -40,4 +40,21 @@ Google Gemini models (`gemini-3.5-flash-lite`, `gemini-3.6-flash`) also ignore `
 
 ## What happens if one page fails midway through a PDF?
 
-`convert_pdf()` raises `VisionParserError`. All pages converted before the failed page are stored on the exception in `err.converted_pages`, so you do not lose earlier work.
+`convert_pdf()` raises `VisionParserError`. All pages converted before the failed page are stored on the exception in `err.converted_pages`, so you do not lose earlier work. With `enable_concurrency=True`, pages after the failed one may have finished too: `err.finished_pages` holds every finished page by page number.
+
+To convert the rest of the PDF instead, pass `skip_failed_pages=True`. The failed page comes back as an empty string, and `parser.failed_pages` gives the reason for each. This is meant for the odd bad page: if the provider is down, every remaining page is tried and fails in turn, and `VisionParserError` is raised only when no page could be converted.
+
+## Can I call `convert_pdf()` from async code?
+
+Yes, in a thread. `convert_pdf()` blocks until the whole PDF is done, so calling it directly inside an `async def`, such as a FastAPI route, holds up the event loop and every other request with it:
+
+```python
+import asyncio
+from vision_parse import VisionParser
+
+parser = VisionParser(model_name="gpt-6-luna", api_key="your-key")
+
+
+async def convert(path: str) -> list[str]:
+    return await asyncio.to_thread(parser.convert_pdf, path)
+```
