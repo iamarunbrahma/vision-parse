@@ -8,7 +8,6 @@ from threading import Lock
 from .constants import (
     LOCAL_MODEL_MEMORY_MB,
     OCR_PROMPTS,
-    OCR_RETRY_PROMPTS,
     OLLAMA_SOURCES,
     SUPPORTED_MODELS,
     discover_ollama_vision_models,
@@ -519,7 +518,6 @@ class LLM:
         self.model_name = model_name
         # Ollama adds a tag to the name, such as "glm-ocr:latest"
         self.ocr_prompt = OCR_PROMPTS.get(model_name.split(":")[0])
-        self.ocr_retry_prompt = OCR_RETRY_PROMPTS.get(model_name.split(":")[0])
         self.api_key = api_key
         self.ollama_config = ollama_config or {}
         self.openai_config = openai_config or {}
@@ -1455,8 +1453,8 @@ class LLM:
             options["top_p"] = 0.4 if structured else self.top_p
         options.update(self.kwargs)
 
-        async def ask(prompt: str):
-            return await client.chat(
+        try:
+            response = await client.chat(
                 model=self.model_name,
                 format=(
                     _get_image_description().model_json_schema() if structured else None
@@ -1472,8 +1470,6 @@ class LLM:
                 think=False,
                 keep_alive=self.keep_alive,
             )
-
-        def read(response) -> str:
             text = response["message"]["content"]
             if self.ocr_prompt is not None:
                 # DeepSeek-OCR leaves markers such as <|md_start|>, and \( \) round equations
@@ -1481,20 +1477,6 @@ class LLM:
                 text = patterns["ocr_marker"].sub("", text)
                 text = patterns["inline_math"].sub("$", text)
                 text = patterns["block_math"].sub("$$", text)
-            return text
-
-        try:
-            response = await ask(prompt)
-            text = read(response)
-
-            if self.ocr_retry_prompt and (
-                response.get("done_reason") == "length" or not text.strip()
-            ):
-                # DeepSeek-OCR repeats itself up to the limit on some pages, mostly scans,
-                # and answers some pages that it can read with nothing
-                again = await ask(self.ocr_retry_prompt)
-                if again.get("done_reason") != "length":
-                    response, text = again, read(again)
 
             if response.get("done_reason") == "length":
                 self._warn_incomplete("length")
