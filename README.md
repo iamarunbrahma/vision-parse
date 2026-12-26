@@ -34,7 +34,6 @@ Vision Parse converts regular and scanned PDF pages into markdown, keeping text,
 - Invented picture links and `<img>` tags are stripped from Vision LLM output before real extracted images are appended.
 - `temperature` and `top_p` are omitted for Gemini and for `gpt-6*` models when `reasoning_effort` is not `"none"`, and the default Azure API version is now `2025-04-01-preview`.
 - Docker builds exclude `.env` and `.venv` via `.dockerignore` and install PaddleOCR + Ollama when `MODEL_NAME=paddleocr-vl`.
-- Blank pages are returned empty without calling a Vision LLM, which could invent text for them.
 - `image_mode="url"` picture files now start with the PDF's file name (`<pdf name>_image_<page>_<number>.png`), so two PDFs converted in one folder keep their own pictures.
 - Conversions work in apps that have no stderr, and requests that can't succeed (a wrong key, a refusal) are sent once instead of three times.
 - A failing OpenAI or Azure request is sent again only by the OpenAI SDK (`OPENAI_MAX_RETRIES`, default 3), so a page is sent 4 times at most and no longer 12. Azure now takes `OPENAI_MAX_RETRIES` and `OPENAI_TIMEOUT` too.

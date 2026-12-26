@@ -643,13 +643,14 @@ def test_built_in_ollama_model_says_that_ollama_did_not_answer():
 async def test_ocr_only_model_gets_its_own_prompt(
     mock_ollama_client, monkeypatch, model_name, prompt
 ):
+    """Test that an OCR-only model is asked with its own prompt, and its answer is kept as written."""
     monkeypatch.setitem(SUPPORTED_MODELS, model_name, "ollama")
     chat = mock_ollama_client.return_value.chat
     answer = "<|md_start|>\n# Title\n<|md_end|>\nIf \\(a\\) then\n\\[b\\]"
     chat.return_value = {"message": {"content": answer}}
     llm = make_llm(model_name=model_name, detailed_extraction=True)
 
-    assert await llm.generate_markdown("", None, 0) == "# Title\nIf $a$ then\n$$b$$"
+    assert await llm.generate_markdown("", None, 0) == answer
     chat.assert_called_once()
     assert chat.call_args.kwargs["messages"][0]["content"] == prompt
 
@@ -1073,32 +1074,13 @@ def test_widen_table_headers_with_indented_rows():
     assert LLM._widen_table_headers(table) == wide
 
 
-# Pieces of its chat template that DeepSeek-OCR wrote in place of a page, or round one
-NOTHING = "</assistant>\n<|user|\n<|im_start|>user\n<|im_end|>"
-WRAPPED = (
-    "<|im_end|>assistant \r\n<|im_start|>user\n<|im_end|>user \r\n"
-    "<|im_start|>Page 12\n<|im_end|>\n</|im_start|>The assistant\nleft.<nl>"
-)
-
-
-@pytest.mark.asyncio
-async def test_template_pieces_round_a_page_are_removed(mock_ollama_client):
-    """Test that an OCR-only model's answer loses the pieces of its chat template."""
-    chat = mock_ollama_client.return_value.chat
-    chat.return_value = {"message": {"content": WRAPPED}}
-    llm = make_llm(model_name="deepseek-ocr")
-
-    assert await llm.generate_markdown("", None, 0) == "Page 12\nThe assistant\nleft."
-    chat.assert_called_once()
-
-
 @pytest.mark.asyncio
 async def test_deepseek_ocr_page_with_no_answer_logs_a_warning(
     mock_ollama_client, caplog
 ):
     """Test that a page that comes back empty is reported, as it may hold text, and not asked for again."""
     chat = mock_ollama_client.return_value.chat
-    chat.return_value = {"message": {"content": NOTHING}}
+    chat.return_value = {"message": {"content": ""}}
 
     assert (
         await make_llm(model_name="deepseek-ocr").generate_markdown("", None, 0) == ""

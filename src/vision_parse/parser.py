@@ -291,15 +291,6 @@ class VisionParser:
             return ""
         return text if isinstance(text, str) and "![" in text else ""
 
-    @staticmethod
-    def _is_blank(image) -> bool:
-        """Tell whether a page is one flat colour. A vision model makes up text for such a page."""
-        if not isinstance(getattr(image, "ndim", None), int):
-            return False
-        first = image[0, 0]
-        # A few pixels rule out most pages, so only a page that passes is compared in full
-        return bool((image[::16, ::16] == first).all() and (image == first).all())
-
     def _render_page_for_api(self, pdf_document, page_number: int, stop: Event):
         """Render a PDF page under _PDFIUM_LOCK and detach pixel buffers quickly."""
         with _PDFIUM_LOCK:
@@ -409,9 +400,6 @@ class VisionParser:
         image_obj, page_image, picture_boxes, is_bgr, printed_text = (
             self._render_page_for_api(pdf_document, page_number, stop)
         )
-        # A `generate_markdown` of the caller's own still gets every page
-        if "generate_markdown" not in self.llm.__dict__ and self._is_blank(image_obj):
-            return None, None, None, ""
         base64_encoded = self._encode_image(image_obj, is_bgr=is_bgr)
         return base64_encoded, page_image, picture_boxes, printed_text
 
@@ -420,8 +408,6 @@ class VisionParser:
         image_obj, page_image, picture_boxes, is_bgr, printed_text = (
             self._render_page_for_api(pdf_document, page_number, stop)
         )
-        if self._is_blank(image_obj):
-            return None, None, ""
         base64_encoded = self._encode_image(image_obj, is_bgr=is_bgr)
         del image_obj
         prepared = self.llm._prepare_pictures(page_image, page_number, picture_boxes)
@@ -750,8 +736,6 @@ class VisionParser:
                     base64_encoded, prepared, printed_text = await asyncio.to_thread(
                         self._draw_page_prepared, pdf_document, page_number, stop
                     )
-                if base64_encoded is None:
-                    return ""
                 PRINTED_TEXT.set(printed_text)
                 markdown_content = await self.llm._generate_markdown_core(
                     base64_encoded, page_number
@@ -773,8 +757,6 @@ class VisionParser:
                         self._draw_page, pdf_document, page_number, stop
                     )
                 )
-            if base64_encoded is None:
-                return ""
             PRINTED_TEXT.set(printed_text)
             return await self.llm.generate_markdown(
                 base64_encoded, page_image, page_number, picture_boxes

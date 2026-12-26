@@ -58,15 +58,6 @@ def _get_patterns() -> dict[str, object]:
                 r"^```(?:markdown|md)[ \t]*\n((?:(?!```).)*?)\n?```[ \t]*$",
                 flags=re.DOTALL | re.MULTILINE,
             ),
-            # DeepSeek-OCR writes pieces of its chat template, at times cut short or
-            # followed by a role name, round a page or in place of one
-            "ocr_marker": re.compile(
-                r"(?:</?\|\w+\|>|<\|(?:assistant|user)\||</(?:assistant|user|im_start|im_end)>|<nl>)"
-                r"(?:(?:assistant|user)[ \t\r]*$)?\n?",
-                re.MULTILINE,
-            ),
-            "inline_math": re.compile(r"(?<!\\)\\[()]"),
-            "block_math": re.compile(r"(?<!\\)\\[\[\]]"),
             "mistral_img": re.compile(r"!\[(img-\d+\.\w+)\]\(\1\)\n*"),
             # ![text](address), with one level of [ ] and ( ) inside
             "model_img": re.compile(
@@ -1471,12 +1462,6 @@ class LLM:
                 keep_alive=self.keep_alive,
             )
             text = response["message"]["content"]
-            if self.ocr_prompt is not None:
-                # DeepSeek-OCR leaves markers such as <|md_start|>, and \( \) round equations
-                patterns = _get_patterns()
-                text = patterns["ocr_marker"].sub("", text)
-                text = patterns["inline_math"].sub("$", text)
-                text = patterns["block_math"].sub("$$", text)
 
             if response.get("done_reason") == "length":
                 self._warn_incomplete("length")
