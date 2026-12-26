@@ -390,9 +390,10 @@ async def test_parser_with_concurrent_processing(
         assert isinstance(converted_pages, list)
         assert len(converted_pages) > 0
         assert mock_chat.call_count == 2
+        # The pages are drawn at the same time, so either can reach the model first
         assert all(
-            f"Test content for page {i}" in page
-            for i, page in enumerate(converted_pages)
+            any(f"Test content for page {i}" in page for page in converted_pages)
+            for i in range(2)
         )
 
 
@@ -850,7 +851,7 @@ def test_picture_link_printed_on_the_page_is_kept(tmp_path, mock_ollama_client):
 
     parser = VisionParser(model_name=QWEN, page_config=PDFPageConfig(dpi=72))
     assert parser.convert_pdf(tmp_path / "link.pdf") == [
-        "Write `![chart](figures/chart.png)` here.\n\n"
+        "Write \\!\\[chart\\]\\(figures/chart.png\\) here.\n\n"
     ]
 
 

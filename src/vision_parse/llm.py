@@ -74,6 +74,7 @@ def _get_patterns() -> dict[str, object]:
             ),
             "html_img": re.compile(r"<img\b[^<>]*>\n*", re.IGNORECASE),
             "code": re.compile(r"```.*?```|`[^`\n]+`", re.DOTALL),
+            "link_mark": re.compile(r"[\\!\[\]()]"),
             "kept_code": re.compile("\x00(\\d+)\x00"),
             "paddle_img": re.compile(r"!\[[^\]]*\]\(imgs/[^)]*\)\n*|<img [^>]*>"),
             "paddle_math": re.compile(
@@ -1283,8 +1284,8 @@ class LLM:
         A model can't know where a picture is kept, so an address it writes is made up,
         at times on another site. The real pictures are added afterwards. Pictures with
         a `data:` address and text in code marks are kept, and a link that the page itself
-        prints is put in code marks. This tidies what models usually write and is not a
-        full clean-up of text from a PDF made to mislead.
+        prints is kept as text. This tidies what models usually write and is not a full
+        clean-up of text from a PDF made to mislead.
         """
         if "![" not in text and "<img" not in text.lower():
             return text
@@ -1302,9 +1303,14 @@ class LLM:
             if address.startswith("data:") and "![" not in whole[2:]:
                 return whole
             link = whole.rstrip("\n")
-            # In code marks the printed link is shown as text and loads nothing
-            if printed and "`" not in link and "".join(link.split()) in printed:
-                return f"`{link}`{whole[len(link):]}"
+            # A backtick or an HTML bracket of its own could still be read as markup,
+            # and \x00 marks code that was set aside
+            plain = not any(mark in link for mark in "`<>\x00")
+            if printed and plain and "".join(link.split()) in printed:
+                # With each mark escaped the printed link is shown as text and loads
+                # nothing. Code marks round it could be undone by a backtick before it.
+                escaped = patterns["link_mark"].sub(r"\\\g<0>", link)
+                return escaped + whole[len(link) :]
             return ""
 
         text = patterns["code"].sub(hide, text.replace("\x00", ""))

@@ -1127,11 +1127,39 @@ async def test_gemini_wrong_key_is_sent_once(mock_client):
     assert client.aio.models.generate_content.call_count == 1
 
 
-def test_picture_link_in_code_marks_when_the_page_prints_it():
-    """Test that a printed picture link is kept in code marks, where it loads nothing."""
+def test_picture_link_that_the_page_prints_is_kept_as_text():
+    """Test that a printed picture link is kept with its marks escaped, so it loads nothing."""
     token = PRINTED_TEXT.set("Write ![chart](figures/\nchart.png) and `x`.")
     try:
         text = "![chart](figures/chart.png)\n\n![made up](figures/other.png)\nEnd"
-        assert LLM._drop_model_pictures(text) == "`![chart](figures/chart.png)`\n\nEnd"
+        kept = LLM._drop_model_pictures(text)
+    finally:
+        PRINTED_TEXT.reset(token)
+    assert kept == "\\!\\[chart\\]\\(figures/chart.png\\)\n\nEnd"
+
+
+KEPT_LINK = "\\!\\[a\\]\\(http://example.com/a.png\\) end"
+
+
+@pytest.mark.parametrize(
+    "text, kept",
+    [
+        ("`![a](http://example.com/a.png) end", "`" + KEPT_LINK),
+        ("\\![a](http://example.com/a.png) end", "\\" + KEPT_LINK),
+        ("``a``![a](http://example.com/a.png) end", "``a``" + KEPT_LINK),
+        ("x ` y ![a](http://example.com/a.png) end", "x ` y " + KEPT_LINK),
+        # A backtick or an HTML bracket of its own could still be read as markup
+        ("![a`b](u.png) end", " end"),
+        ("![a](<http://example.com/a.png>) end", " end"),
+        ("<!x ![<img src=http://example.com/a.png>](u.png) end", "<!x  end"),
+        # Code inside the link is set aside under a number, which the page can't print
+        ("![`x`](u.png) end", " end"),
+    ],
+)
+def test_printed_picture_link_stays_text_whatever_is_near_it(text, kept):
+    """Test that no backtick, backslash or HTML near a printed picture link makes it a picture again."""
+    token = PRINTED_TEXT.set(text + " ![\x000\x00](u.png)")
+    try:
+        assert LLM._drop_model_pictures(text) == kept
     finally:
         PRINTED_TEXT.reset(token)
