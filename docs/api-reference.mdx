@@ -55,7 +55,7 @@ class VisionParser:
 | `ollama_config` | `None` | Dict with `OLLAMA_HOST`, `OLLAMA_REQUEST_TIMEOUT`, `OLLAMA_KEEP_ALIVE` |
 | `openai_config` | `None` | Dict with OpenAI or Azure OpenAI settings (see [Model Configuration](/model_config)) |
 | `gemini_config` | `None` | Dict of keyword arguments passed to `google.genai.Client` |
-| `image_mode` | `None` | `"url"` saves extracted pictures as `image_<page>_<number>.png`, `"base64"` embeds data URIs, `None` omits pictures |
+| `image_mode` | `None` | `"url"` saves extracted pictures as `<pdf name>_image_<page>_<number>.png`, `"base64"` embeds data URIs, `None` omits pictures |
 | `custom_prompt` | `None` | Extra instructions appended to the default markdown prompt (ignored by OCR-only models) |
 | `detailed_extraction` | `False` | Runs a JSON layout-inspection pass before markdown generation (ignored by OCR-only models) |
 | `enable_concurrency` | `False` | Processes multiple pages in parallel (bounded automatically by available RAM for local models) |

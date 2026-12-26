@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
 import os
 import sys
 
@@ -8,6 +9,11 @@ _DETECT_MAX_SIDE = 1200
 _DEFAULT_NUM_WORKERS: int | None = None
 _DARWIN_MEM_BYTES: int | None = None
 _LOGGER = None
+
+# What the PDF being converted puts at the start of its picture file names
+PICTURE_PREFIX: ContextVar[str] = ContextVar("vision_parse_picture_prefix", default="")
+# The text of the page being read, when the page itself prints a picture link
+PRINTED_TEXT: ContextVar[str] = ContextVar("vision_parse_printed_text", default="")
 
 
 def _get_logger():
@@ -279,7 +285,7 @@ class ImageData:
             extracted_images = []
             png_params = [cv2.IMWRITE_PNG_COMPRESSION, 1]
             for region in crops:
-                image_url = f"image_{page_number+1}_{idx}.png"
+                image_url = f"{PICTURE_PREFIX.get()}image_{page_number+1}_{idx}.png"
                 if image_mode == "url":
                     if not cv2.imwrite(image_url, region, png_params):
                         _get_logger().warning(

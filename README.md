@@ -30,10 +30,13 @@ Vision Parse converts regular and scanned PDF pages into markdown, keeping text,
 
 - Python 3.14 support.
 - `with VisionParser(...) as parser:` now unloads Ollama and `paddleocr-vl` models on exit.
-- `deepseek-ocr` retries once with its document prompt if a scanned page hits the output limit; `glm-ocr` and `deepseek-ocr` keep Ollama's built-in temperature 0.
+- `deepseek-ocr` retries once with its document prompt if a scanned page hits the output limit or a page comes back empty; `glm-ocr` and `deepseek-ocr` keep Ollama's built-in temperature 0.
 - Invented picture links and `<img>` tags are stripped from Vision LLM output before real extracted images are appended.
 - `temperature` and `top_p` are omitted for Gemini and for `gpt-6*` models when `reasoning_effort` is not `"none"`, and the default Azure API version is now `2025-04-01-preview`.
 - Docker builds exclude `.env` and `.venv` via `.dockerignore` and install PaddleOCR + Ollama when `MODEL_NAME=paddleocr-vl`.
+- Blank pages are returned empty without calling a Vision LLM, which could invent text for them.
+- `image_mode="url"` picture files now start with the PDF's file name (`<pdf name>_image_<page>_<number>.png`), so two PDFs converted in one folder keep their own pictures.
+- Conversions work in apps that have no stderr, and requests that can't succeed (a wrong key, a refusal) are sent once instead of three times.
 
 ## Documentation
 
@@ -307,7 +310,7 @@ See [Supported Models](https://vision-parse.arunbrahma.com/models) for Python ve
 | `ollama_config` | Ollama host, timeout, and keep-alive settings | `dict` |
 | `openai_config` | OpenAI or Azure OpenAI settings | `dict` |
 | `gemini_config` | Arguments forwarded to `genai.Client` | `dict` |
-| `image_mode` | `"url"` saves pictures as `image_<page>_<number>.png` in the working directory and links them; `"base64"` embeds data URIs; `None` (default) skips pictures | `str` |
+| `image_mode` | `"url"` saves pictures as `<pdf name>_image_<page>_<number>.png` in the working directory and links them; `"base64"` embeds data URIs; `None` (default) skips pictures | `str` |
 | `detailed_extraction` | Two-pass extraction that inspects page layout before writing markdown (ignored by OCR-only models) | `bool` |
 | `enable_concurrency` | Process multiple pages in parallel (automatically bounded by available RAM for local models) | `bool` |
 | `num_workers` | Maximum pages processed at once when `enable_concurrency=True` (auto-detected from CPU/GPU and RAM when `None`) | `int` |

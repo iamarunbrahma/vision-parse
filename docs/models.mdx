@@ -19,7 +19,7 @@ Vision Parse supports local CPU OCR models, local Ollama models, PaddleOCR-VL, a
 | `qwen3.5:2b-q4_K_M` | Ollama | 1.9 GB | Local equations, headings, and prose on modest hardware | Weaker on dense tables and forms |
 | `qwen3.5:4b-q4_K_M` | Ollama | 3.3 GB | Higher accuracy than 2B while staying local | Slower than 2B |
 | `glm-ocr` | Ollama | 2.7 GB | Local 0.9B OCR model for text and numbers | Sometimes drops heading marks or table headers, and can leave out a page's title, letterhead or date |
-| `deepseek-ocr` / `deepseek-ocr:3b` | Ollama | 6.7 GB | Local 3B OCR model for text and equations | Unreliable on dense tables and forms; retries once with its document prompt if a scanned page hits the output limit |
+| `deepseek-ocr` / `deepseek-ocr:3b` | Ollama | 6.7 GB | Local 3B OCR model for text and equations | Unreliable on dense tables and forms; retries once with its document prompt if a scanned page hits the output limit or a page comes back empty |
 | `paddleocr-vl` | PaddleOCR + Ollama | 2 GB | Strongest local option for research papers with equations and tables | Needs `vision-parse[paddle]`; warns if dense forms truncate |
 | `gemma4:e4b` | Ollama | 6.6 to 9.5 GB | Local plain text documents | Weaker on tables with empty cells |
 
