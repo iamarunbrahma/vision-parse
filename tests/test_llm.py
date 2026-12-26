@@ -619,6 +619,35 @@ def test_pulled_model_is_found_on_the_configured_host(mock_discover):
     mock_discover.assert_called_once_with(host)
 
 
+OLLAMA_IS_OFF = ConnectionError("Failed to connect to Ollama.")
+
+
+def test_unknown_model_says_that_ollama_did_not_answer():
+    with patch("ollama.Client") as client:
+        client.return_value.list.side_effect = OLLAMA_IS_OFF
+        with pytest.raises(UnsupportedModelError) as exc_info:
+            make_llm(model_name="llava:7b")
+    message = str(exc_info.value)
+    assert message.startswith(
+        "Model 'llava:7b' is not a built-in model, and Ollama did not answer"
+    )
+    assert "Failed to connect to Ollama." in message
+    assert "is not supported" not in message
+    assert "'gpt-4o' from openai" in message
+
+
+def test_built_in_ollama_model_says_that_ollama_did_not_answer():
+    with patch("ollama.Client") as client:
+        client.return_value.show.side_effect = OLLAMA_IS_OFF
+        with pytest.raises(LLMError) as exc_info:
+            make_llm()._ensure_initialized()
+    message = str(exc_info.value)
+    assert message == (
+        "Ollama did not answer, so qwen3.5:2b-q4_K_M can't be used: "
+        "Failed to connect to Ollama."
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "model_name, prompt",

@@ -633,6 +633,10 @@ class LLM:
             except Exception as e:
                 _close_ollama_sync_client(self.client)
                 self.client = None
+                if isinstance(e, ConnectionError):
+                    raise LLMError(
+                        f"Ollama did not answer, so {self.model_name} can't be used: {str(e)}"
+                    )
                 raise LLMError(
                     f"Unable to download {self.model_name} from Ollama: {str(e)}"
                 )
@@ -1061,9 +1065,22 @@ class LLM:
         try:
             return SUPPORTED_MODELS[model_name]
         except KeyError:
-            dynamic_models = discover_ollama_vision_models(
-                self.ollama_config.get("OLLAMA_HOST")
-            )
+            try:
+                dynamic_models = discover_ollama_vision_models(
+                    self.ollama_config.get("OLLAMA_HOST")
+                )
+            except ConnectionError as e:
+                # The name may be a model pulled into Ollama: without Ollama, that can't be told
+                built_in = ", ".join(
+                    f"'{model}' from {provider}"
+                    for model, provider in SUPPORTED_MODELS.items()
+                )
+                raise UnsupportedModelError(
+                    f"Model '{model_name}' is not a built-in model, and Ollama did not answer, "
+                    f"so the models pulled there could not be checked ({str(e)}). "
+                    f"If it is an Ollama model, start Ollama and try again. "
+                    f"Built-in models are: {built_in}"
+                ) from None
             # Ollama lists a model pulled without a tag as "name:latest"
             for name in (model_name, f"{model_name}:latest"):
                 if name in dynamic_models:

@@ -69,4 +69,4 @@ Indra and PaddleOCR return tables as HTML (`<table>`, `<tr>`, `<td>`); general V
 
 ## Custom Ollama models
 
-If you pass a `model_name` that is not in `SUPPORTED_MODELS`, Vision Parse queries your Ollama server (`OLLAMA_HOST` or `http://localhost:11434`), checks whether the model reports vision capability (`capabilities: ["vision"]` or `families: ["clip"]`), and uses it if supported. Otherwise it raises `UnsupportedModelError`.
+If you pass a `model_name` that is not in `SUPPORTED_MODELS`, Vision Parse queries your Ollama server (`OLLAMA_HOST` or `http://localhost:11434`), checks whether the model reports vision capability (`capabilities: ["vision"]` or `families: ["clip"]`), and uses it if supported. Otherwise it raises `UnsupportedModelError`, which says so when the Ollama server could not be reached.

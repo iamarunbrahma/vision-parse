@@ -134,3 +134,16 @@ with VisionParser(model_name="gpt-6-luna", api_key="your-key") as parser:
         print(f"Stopped with {len(err.converted_pages)} pages saved: {err}")
         pages = err.converted_pages
 ```
+
+To convert the rest of the PDF when a page fails, pass `skip_failed_pages=True`. A failed page comes back as an empty string, and `parser.failed_pages` gives the reason for each:
+
+```python
+from vision_parse import VisionParser
+
+with VisionParser(
+    model_name="gpt-6-luna", api_key="your-key", skip_failed_pages=True
+) as parser:
+    pages = parser.convert_pdf("long_doc.pdf")
+    for page_number, reason in parser.failed_pages.items():
+        print(f"Page {page_number} is empty: {reason}")
+```

@@ -38,6 +38,8 @@ Vision Parse converts regular and scanned PDF pages into markdown, keeping text,
 - `image_mode="url"` picture files now start with the PDF's file name (`<pdf name>_image_<page>_<number>.png`), so two PDFs converted in one folder keep their own pictures.
 - Conversions work in apps that have no stderr, and requests that can't succeed (a wrong key, a refusal) are sent once instead of three times.
 - A failing OpenAI or Azure request is sent again only by the OpenAI SDK (`OPENAI_MAX_RETRIES`, default 3), so a page is sent 4 times at most and no longer 12. Azure now takes `OPENAI_MAX_RETRIES` and `OPENAI_TIMEOUT` too.
+- `skip_failed_pages=True` leaves a page that fails as an empty string and converts the rest, with the reasons in `parser.failed_pages`. Without it, `error.finished_pages` holds every page that finished, including pages after the failed one when `enable_concurrency=True`.
+- When Ollama is not running, the error says so. It used to say that the model is not supported, or that it could not be downloaded.
 - A page that is over 8 MB as PNG, such as a noisy scan or a full-page photo, is sent as JPEG. This keeps a page under the 20 MB that Gemini takes in one request.
 - Warnings about a page that was cut short or came back empty name the page.
 
@@ -233,7 +235,13 @@ with VisionParser(
     pages = parser.convert_pdf("input_document.pdf")
 ```
 
-If a page fails, `convert_pdf` raises `VisionParserError`. Any pages converted before the failure are available in `error.converted_pages`.
+If a page fails, `convert_pdf` raises `VisionParserError`. Any pages converted before the failure are available in `error.converted_pages`, and every page that finished, by page number, in `error.finished_pages`. Pass `skip_failed_pages=True` to leave a failed page as an empty string and convert the rest; `parser.failed_pages` then gives the reason for each.
+
+`convert_pdf` blocks until the whole PDF is done. In an async app such as FastAPI, run it in a thread so other requests are still served:
+
+```python
+pages = await asyncio.to_thread(parser.convert_pdf, "input_document.pdf")
+```
 
 ### PDFs from untrusted uploads
 
@@ -317,6 +325,7 @@ See [Supported Models](https://vision-parse.arunbrahma.com/models) for Python ve
 | `detailed_extraction` | Two-pass extraction that inspects page layout before writing markdown (ignored by OCR-only models) | `bool` |
 | `enable_concurrency` | Process multiple pages in parallel (automatically bounded by available RAM for local models) | `bool` |
 | `num_workers` | Maximum pages processed at once when `enable_concurrency=True` (auto-detected from CPU/GPU and RAM when `None`) | `int` |
+| `skip_failed_pages` | Leave a page that fails as an empty string and convert the rest, instead of raising `VisionParserError` (defaults to `False`; the reasons are in `parser.failed_pages`) | `bool` |
 | `**kwargs` | Provider-specific options forwarded to `indra_ocr.load`, `PaddleOCRVL`, Ollama `options`, OpenAI chat completions, Gemini `GenerateContentConfig`, or the Mistral OCR payload | `Any` |
 
 See [Model Configuration](https://vision-parse.arunbrahma.com/model_config) for provider options and [API Reference](https://vision-parse.arunbrahma.com/api-reference) for full signatures and exceptions.
