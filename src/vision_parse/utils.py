@@ -6,6 +6,9 @@ import sys
 
 # Downscale very high-DPI pages before fallback contour detection
 _DETECT_MAX_SIDE = 1200
+# A picture stored coarser than this is saved at this resolution, so that a small
+# code in it or text drawn over it stays readable
+MIN_PICTURE_DPI = 150
 _DEFAULT_NUM_WORKERS: int | None = None
 _DARWIN_MEM_BYTES: int | None = None
 _LOGGER = None
@@ -31,12 +34,16 @@ class ImageExtractionError(Exception):
     pass
 
 
-def get_picture_boxes(page, bitmap) -> list[tuple[int, int, int, int]]:
-    """Find the pictures and figures stored in a page, as x, y, width and height on its bitmap."""
-    from ctypes import c_int
+def get_picture_boxes(page, bitmap) -> list[tuple]:
+    """Find the pictures and figures stored in a page, as x, y, width and height on its bitmap.
+
+    The fifth value is how far to shrink the cut, as a page drawn finer than a picture
+    is stored makes its file larger and no sharper.
+    """
+    from ctypes import c_int, c_uint
     import pypdfium2.raw as pdfium_c
 
-    boxes = set()
+    boxes = {}
     # Embedded figures, such as the plots in LaTeX papers, are stored as forms
     kinds = [pdfium_c.FPDF_PAGEOBJ_IMAGE, pdfium_c.FPDF_PAGEOBJ_FORM]
     drawings = [
@@ -49,18 +56,33 @@ def get_picture_boxes(page, bitmap) -> list[tuple[int, int, int, int]]:
         # pypdfium2 4 calls it get_pos
         get_bounds = getattr(obj, "get_bounds", None) or obj.get_pos
         left, bottom, right, top = get_bounds()
-        corners = []
+        corners, drawn = [], []
         for page_x, page_y in ((left, top), (right, bottom)):
             x, y = c_int(), c_int()
             pdfium_c.FPDF_PageToDevice(
                 page, 0, 0, bitmap.width, bitmap.height, 0, page_x, page_y, x, y
             )
+            drawn.append((x.value, y.value))
             corners.append(
                 (
                     min(max(x.value, 0), bitmap.width),
                     min(max(y.value, 0), bitmap.height),
                 )
             )
+        shrink = 1.0
+        if obj.type == pdfium_c.FPDF_PAGEOBJ_IMAGE:
+            stored_x, stored_y = c_uint(), c_uint()
+            pdfium_c.FPDFImageObj_GetImagePixelSize(obj, stored_x, stored_y)
+            stored_area = stored_x.value * stored_y.value
+            drawn_area = abs((drawn[1][0] - drawn[0][0]) * (drawn[1][1] - drawn[0][1]))
+            box_area = abs((right - left) * (top - bottom))
+            # The area the picture itself covers: its box is larger when it is tilted
+            matrix = obj.get_matrix()
+            own_area = abs(matrix.a * matrix.d - matrix.b * matrix.c)
+            if stored_area and drawn_area and box_area and own_area:
+                stored_dpi = 72 * (stored_area / own_area) ** 0.5
+                drawn_dpi = 72 * (drawn_area / box_area) ** 0.5
+                shrink = min(1.0, max(stored_dpi, MIN_PICTURE_DPI) / drawn_dpi)
         # The corners change places on a rotated page
         (x1, x2), (y1, y2) = (sorted(values) for values in zip(*corners))
         width, height = x2 - x1, y2 - y1
@@ -70,11 +92,13 @@ def get_picture_boxes(page, bitmap) -> list[tuple[int, int, int, int]]:
             large = width * height > bitmap.width * bitmap.height / 2
             if not has_drawing or (large and not page_has_text):
                 continue
-        boxes.add((x1, y1, width, height))
-    return _join_tiles(boxes)
+        # Pictures drawn in one place, such as the layers of a scan, are one picture
+        place = (x1, y1, width, height)
+        boxes[place] = max(shrink, boxes.get(place, 0))
+    return _join_tiles(place + (shrink,) for place, shrink in boxes.items())
 
 
-def _join_tiles(boxes) -> list[tuple[int, int, int, int]]:
+def _join_tiles(boxes) -> list[tuple]:
     """Join the strips or tiles that one scan or photo can be stored as."""
     boxes = [list(box) for box in boxes]
     # First down each column, then across
@@ -88,6 +112,8 @@ def _join_tiles(boxes) -> list[tuple[int, int, int, int]]:
                 and abs(last[along] + last[along + 2] - box[along]) <= 2
             ):
                 last[along + 2] = box[along] + box[along + 2] - last[along]
+                # The joined picture is shrunk no further than its finest piece
+                last[4:] = [max(pair) for pair in zip(last[4:], box[4:])]
             else:
                 joined.append(box)
         boxes = joined
@@ -254,7 +280,7 @@ class ImageData:
             area_left = 4 * img_width * img_height
             crops = []
 
-            for x, y, w, h in sorted(boxes, key=reading_order):
+            for x, y, w, h, *shrink in sorted(boxes, key=reading_order):
                 area_left -= w * h
                 if area_left < 0:
                     _get_logger().warning(
@@ -262,8 +288,14 @@ class ImageData:
                         page_number + 1,
                     )
                     break
-                # Copy only the small crop so the full-page array is not retained as a base
-                crops.append(page_image[y : y + h, x : x + w].copy())
+                crop = page_image[y : y + h, x : x + w]
+                if shrink and shrink[0] < 1:
+                    size = (max(1, round(w * shrink[0])), max(1, round(h * shrink[0])))
+                    crop = cv2.resize(crop, size, interpolation=cv2.INTER_AREA)
+                else:
+                    # Copy only the small crop so the full-page array is not retained as a base
+                    crop = crop.copy()
+                crops.append(crop)
 
             return crops
         except ImageExtractionError:

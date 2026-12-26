@@ -47,6 +47,7 @@ Vision Parse converts regular and scanned PDF pages into markdown, keeping text,
 - Warnings about a page that was cut short or came back empty name the page.
 - With `enable_concurrency=True` and no `num_workers`, at most 8 pages are converted at once. A server with many cores and no GPU used to convert half as many pages at once as it has cores, such as 48 on 96 cores.
 - With `detailed_extraction=True`, a page is no longer sent a second round of times when the provider gave no answer (an HTTP 5xx or 429, a time limit, a failed connection). A failing page is now sent as often as without it, such as 4 times on OpenAI instead of 8.
+- A picture is saved no finer than it is stored in the PDF (150 dpi at least). It used to be saved as fine as the page's `dpi`. A 600 x 400 photo of 65 KB used to become a 1600 x 1067 PNG of 2.1 MB at the default `dpi=400`; it is now a 600 x 400 PNG of about 0.4 MB. Figures made of drawings are still saved at the page's `dpi`.
 
 ## Documentation
 
@@ -332,7 +333,7 @@ See [Supported Models](https://vision-parse.arunbrahma.com/models) for Python ve
 | `ollama_config` | Ollama host, timeout, and keep-alive settings | `dict` |
 | `openai_config` | OpenAI or Azure OpenAI settings | `dict` |
 | `gemini_config` | Arguments forwarded to `genai.Client` | `dict` |
-| `image_mode` | `"url"` saves pictures as `<pdf name>_image_<page>_<number>.png` in the working directory, or in the `image_dir` given to `convert_pdf`, and links them; `"base64"` embeds data URIs; `None` (default) skips pictures | `str` |
+| `image_mode` | `"url"` saves pictures as `<pdf name>_image_<page>_<number>.png` in the working directory, or in the `image_dir` given to `convert_pdf`, and links them; `"base64"` embeds data URIs; `None` (default) skips pictures. A picture is saved no finer than it is stored in the PDF (150 dpi at least), so a higher `dpi` does not make its file larger | `str` |
 | `detailed_extraction` | Two-pass extraction that inspects page layout before writing markdown (ignored by OCR-only models) | `bool` |
 | `enable_concurrency` | Process multiple pages in parallel (automatically bounded by available RAM for local models) | `bool` |
 | `num_workers` | Maximum pages processed at once when `enable_concurrency=True` (auto-detected from CPU/GPU and RAM when `None`, 8 at most) | `int` |

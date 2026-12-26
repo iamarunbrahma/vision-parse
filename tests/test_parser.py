@@ -106,8 +106,87 @@ def test_picture_links_without_detailed_extraction(tmp_path, monkeypatch):
         "![pictures_image_1_1.png](pictures_image_1_1.png)\n\n"
         "![pictures_image_1_2.png](pictures_image_1_2.png)"
     )
+    # Stored at 72 dpi, so it is saved at the lowest resolution a picture gets
     width, height = Image.open("pictures_image_1_1.png").size
-    assert abs(width - 200 * 400 / 72) < 3 and abs(height - 100 * 400 / 72) < 3
+    assert abs(width - 200 * 150 / 72) < 3 and abs(height - 100 * 150 / 72) < 3
+
+
+@pytest.mark.parametrize(
+    "stored, dpi, saved",
+    [
+        # Stored at 150 dpi on a page drawn at 400 dpi
+        ((600, 400), 400, (600, 400)),
+        # Stored finer than the page is drawn: it is never made larger
+        ((1200, 800), 150, (600, 400)),
+        # Stored at 36 dpi: saved at 150 dpi, so a small code stays readable
+        ((144, 96), 400, (600, 400)),
+    ],
+)
+def test_picture_is_saved_no_finer_than_it_is_stored(
+    tmp_path, monkeypatch, stored, dpi, saved
+):
+    """Test that a page drawn at a high dpi does not make a picture's file larger than its content."""
+    monkeypatch.chdir(tmp_path)
+    pdf = pdfium.PdfDocument.new()
+    page = pdf.new_page(612, 792)
+    picture = pdfium.PdfImage.new(pdf)
+    picture.set_bitmap(
+        pdfium.PdfBitmap.from_pil(Image.effect_noise(stored, 60).convert("RGB"))
+    )
+    # 4 by 2.67 inches on the page
+    picture.set_matrix(pdfium.PdfMatrix().scale(288, 192).translate(60, 500))
+    page.insert_obj(picture)
+    page.gen_content()
+    pdf.save("photo.pdf")
+
+    VisionParser(
+        model_name=QWEN, image_mode="url", page_config=PDFPageConfig(dpi=dpi)
+    ).convert_pdf("photo.pdf")
+
+    width, height = Image.open("photo_image_1_1.png").size
+    assert abs(width - saved[0]) < 3 and abs(height - saved[1]) < 3
+
+
+def test_tilted_picture_is_measured_by_its_own_area(tmp_path, monkeypatch):
+    """Test that a tilted picture, whose box on the page is larger than it, keeps its detail."""
+    monkeypatch.chdir(tmp_path)
+    pdf = pdfium.PdfDocument.new()
+    page = pdf.new_page(612, 792)
+    picture = pdfium.PdfImage.new(pdf)
+    picture.set_bitmap(
+        pdfium.PdfBitmap.from_pil(Image.effect_noise((1200, 800), 60).convert("RGB"))
+    )
+    # Stored at 300 dpi and turned by 30 degrees
+    picture.set_matrix(
+        pdfium.PdfMatrix().scale(288, 192).rotate(30).translate(150, 400)
+    )
+    page.insert_obj(picture)
+    page.gen_content()
+    pdf.save("tilted.pdf")
+
+    VisionParser(model_name=QWEN, image_mode="url").convert_pdf("tilted.pdf")
+
+    # Its box is 345 by 310 points, saved at 300 dpi
+    width, height = Image.open("tilted_image_1_1.png").size
+    assert abs(width - 345.4 * 300 / 72) < 4 and abs(height - 310.3 * 300 / 72) < 4
+
+
+def test_pictures_drawn_in_one_place_are_one_picture():
+    """Test that layers of one picture, stored at different sizes, give one cut at the finest size."""
+    pdf = pdfium.PdfDocument.new()
+    page = pdf.new_page(612, 792)
+    for stored in ((144, 96), (864, 576)):
+        layer = pdfium.PdfImage.new(pdf)
+        layer.set_bitmap(pdfium.PdfBitmap.from_pil(Image.new("RGB", stored, "navy")))
+        layer.set_matrix(pdfium.PdfMatrix().scale(288, 192).translate(60, 500))
+        page.insert_obj(layer)
+    page.gen_content()
+
+    boxes = get_picture_boxes(page, page.render(scale=400 / 72))
+
+    # The finer layer is stored at 216 dpi
+    assert len(boxes) == 1 and boxes[0][2] == 1600
+    assert abs(boxes[0][4] - 216 / 400) < 0.01
 
 
 def test_tiles_of_one_picture_are_joined():
@@ -116,6 +195,10 @@ def test_tiles_of_one_picture_are_joined():
     assert _join_tiles(tiles + [(10, 400, 100, 50)]) == [
         (10, 20, 300, 151),
         (10, 400, 100, 50),
+    ]
+    # Joined pictures are saved as fine as the finest of them
+    assert _join_tiles([(10, 20, 100, 50, 0.4), (110, 20, 100, 50, 0.8)]) == [
+        (10, 20, 200, 50, 0.8)
     ]
 
 
@@ -142,6 +225,33 @@ def test_form_around_the_whole_page_is_no_picture():
         page.gen_content()
     assert get_picture_boxes(whole, whole.render()) == []
     assert len(get_picture_boxes(part, part.render())) == 1
+
+
+def test_drawing_is_saved_as_fine_as_the_page(tmp_path, monkeypatch):
+    """Test that a figure made of drawings, which has no stored size, is cut as the page is drawn."""
+    monkeypatch.chdir(tmp_path)
+    inner = pdfium.PdfDocument.new()
+    page = inner.new_page(200, 200)
+    picture = pdfium.PdfImage.new(inner)
+    picture.set_bitmap(
+        pdfium.PdfBitmap.from_pil(Image.effect_noise((32, 32), 60).convert("RGB"))
+    )
+    picture.set_matrix(pdfium.PdfMatrix().scale(200, 200))
+    page.insert_obj(picture)
+    page.gen_content()
+
+    pdf = pdfium.PdfDocument.new()
+    page = pdf.new_page(612, 792)
+    figure = inner.page_as_xobject(0, pdf).as_pageobject()
+    figure.set_matrix(pdfium.PdfMatrix().translate(60, 500))
+    page.insert_obj(figure)
+    page.gen_content()
+    pdf.save("figure.pdf")
+
+    VisionParser(model_name=QWEN, image_mode="url").convert_pdf("figure.pdf")
+
+    width, height = Image.open("figure_image_1_1.png").size
+    assert abs(width - 200 * 400 / 72) < 3 and abs(height - 200 * 400 / 72) < 3
 
 
 def test_overlapping_pictures_are_limited(tmp_path, monkeypatch):
