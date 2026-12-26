@@ -535,6 +535,19 @@ async def test_cut_answer_logs_a_warning(mock_ollama_client, caplog):
 
 
 @pytest.mark.asyncio
+async def test_warnings_name_the_page(mock_ollama_client, caplog):
+    """Test that a warning says which page was cut short or came back empty."""
+    chat = mock_ollama_client.return_value.chat
+    chat.return_value = {"message": {"content": "Half a"}, "done_reason": "length"}
+    await make_llm().generate_markdown("", None, 4)
+    assert "before the end of page 5 " in caplog.text
+
+    chat.return_value = {"message": {"content": ""}}
+    await make_llm(model_name="glm-ocr").generate_markdown("", None, 2)
+    assert "gave no text for page 3." in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_deepseek_ocr_asks_again_after_running_to_the_limit(
     mock_ollama_client, caplog
 ):
@@ -866,19 +879,50 @@ def test_paddle_not_installed(monkeypatch):
         make_llm(model_name="paddleocr-vl")
 
 
+# The first bytes of a JPEG file, which is what tells it from a PNG
+JPEG = base64.b64encode(b"\xff\xd8\xff\xe0page").decode()
+
+
 @pytest.mark.asyncio
 @patch("httpx.AsyncClient.post")
-async def test_mistral_jpeg_image_format(mock_post):
-    """Test that jpeg image_format sends image/jpeg data URI."""
+async def test_mistral_is_told_that_a_page_is_jpeg(mock_post):
+    """Test that a page sent as JPEG is named so, whatever `image_format` is."""
     mock_post.return_value = httpx.Response(200, json={"pages": [{"markdown": "OK"}]})
-    llm = make_llm(
-        model_name="mistral-ocr-latest", api_key="test-key", image_format="jpeg"
-    )
-    assert await llm.generate_markdown("cGFnZQ==", None, 0) == "OK"
+    llm = make_llm(model_name="mistral-ocr-latest", api_key="test-key")
+    assert await llm.generate_markdown(JPEG, None, 0) == "OK"
     assert (
         mock_post.call_args.kwargs["json"]["document"]["image_url"]
-        == "data:image/jpeg;base64,cGFnZQ=="
+        == f"data:image/jpeg;base64,{JPEG}"
     )
+
+
+@pytest.mark.asyncio
+@patch("openai.AsyncOpenAI")
+async def test_openai_is_told_that_a_page_is_jpeg(MockAsyncOpenAI):
+    client = AsyncMock()
+    MockAsyncOpenAI.return_value = client
+    answer = MagicMock(message=MagicMock(content="OK"), finish_reason="stop")
+    client.chat.completions.create = AsyncMock(return_value=MagicMock(choices=[answer]))
+    llm = make_llm(model_name="gpt-4o", api_key="test-key")
+
+    assert await llm.generate_markdown(JPEG, None, 0) == "OK"
+    content = client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+    assert content[1]["image_url"]["url"] == f"data:image/jpeg;base64,{JPEG}"
+
+
+@pytest.mark.asyncio
+@patch("google.genai.Client")
+async def test_gemini_is_told_that_a_page_is_jpeg(mock_client):
+    client = mock_client.return_value
+    client.aio = AsyncMock()
+    client.aio.models.generate_content.return_value = types.GenerateContentResponse(
+        candidates=[types.Candidate(finish_reason="STOP")]
+    )
+    llm = make_llm(model_name="gemini-3.5-flash-lite", api_key="test-key")
+
+    await llm.generate_markdown(JPEG, None, 0)
+    page = client.aio.models.generate_content.call_args.kwargs["contents"][0]
+    assert page.inline_data.mime_type == "image/jpeg"
 
 
 def test_llm_close_and_unload_releases_resources(monkeypatch):
@@ -1063,37 +1107,53 @@ def openai_failure(status):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "failure, calls",
+    "failure",
     [
-        # A wrong key and a refusal stay the same however often they are sent
-        ({"side_effect": openai_failure(401)}, 1),
-        (
-            {
-                "return_value": MagicMock(
-                    choices=[
-                        MagicMock(message=MagicMock(content=None, refusal="refused"))
-                    ]
-                )
-            },
-            1,
-        ),
-        ({"side_effect": openai_failure(429)}, 3),
-        ({"side_effect": TimeoutError("refused")}, 3),
+        {"side_effect": openai_failure(401)},
+        {
+            "return_value": MagicMock(
+                choices=[MagicMock(message=MagicMock(content=None, refusal="refused"))]
+            )
+        },
+        {"side_effect": openai_failure(429)},
+        {"side_effect": TimeoutError("refused")},
     ],
 )
 @patch("openai.AsyncOpenAI")
-async def test_openai_error_is_sent_again_only_if_that_can_help(
-    MockAsyncOpenAI, failure, calls
-):
+async def test_openai_page_is_sent_again_by_its_sdk_alone(MockAsyncOpenAI, failure):
+    """Test that a failed call is not repeated on top of the tries the OpenAI SDK makes itself."""
     client = AsyncMock()
     MockAsyncOpenAI.return_value = client
     client.chat.completions.create = AsyncMock(**failure)
     llm = make_llm(model_name="gpt-4o", api_key="test-key")
 
-    with patch.object(LLM._openai.retry, "sleep", AsyncMock()):
-        with pytest.raises(LLMError, match="refused"):
-            await llm.generate_markdown("", None, 0)
-    assert client.chat.completions.create.call_count == calls
+    with pytest.raises(LLMError, match="refused"):
+        await llm.generate_markdown("", None, 0)
+    assert client.chat.completions.create.call_count == 1
+
+
+@pytest.mark.parametrize("azure", [False, True])
+@pytest.mark.parametrize(
+    "settings, max_retries, timeout",
+    [({}, 3, 240.0), ({"OPENAI_MAX_RETRIES": 0, "OPENAI_TIMEOUT": 30}, 0, 30)],
+)
+def test_openai_and_azure_clients_take_the_retry_settings(
+    azure, settings, max_retries, timeout
+):
+    """Test that both services get the tries and the time limit set in `openai_config`."""
+    if azure:
+        settings = {
+            "AZURE_ENDPOINT_URL": "https://test.openai.azure.com/",
+            "AZURE_OPENAI_API_KEY": "test-key",
+            **settings,
+        }
+    with patch("openai.AsyncAzureOpenAI" if azure else "openai.AsyncOpenAI") as client:
+        llm = make_llm(model_name="gpt-4o", api_key="test-key", openai_config=settings)
+        llm._ensure_initialized()
+        llm._new_client()
+
+    assert client.call_args.kwargs["max_retries"] == max_retries
+    assert client.call_args.kwargs["timeout"] == timeout
 
 
 @pytest.mark.asyncio

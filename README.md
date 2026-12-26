@@ -37,6 +37,9 @@ Vision Parse converts regular and scanned PDF pages into markdown, keeping text,
 - Blank pages are returned empty without calling a Vision LLM, which could invent text for them.
 - `image_mode="url"` picture files now start with the PDF's file name (`<pdf name>_image_<page>_<number>.png`), so two PDFs converted in one folder keep their own pictures.
 - Conversions work in apps that have no stderr, and requests that can't succeed (a wrong key, a refusal) are sent once instead of three times.
+- A failing OpenAI or Azure request is sent again only by the OpenAI SDK (`OPENAI_MAX_RETRIES`, default 3), so a page is sent 4 times at most and no longer 12. Azure now takes `OPENAI_MAX_RETRIES` and `OPENAI_TIMEOUT` too.
+- A page that is over 8 MB as PNG, such as a noisy scan or a full-page photo, is sent as JPEG. This keeps a page under the 20 MB that Gemini takes in one request.
+- Warnings about a page that was cut short or came back empty name the page.
 
 ## Documentation
 

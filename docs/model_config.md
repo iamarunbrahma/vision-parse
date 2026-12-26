@@ -32,8 +32,8 @@ Pass your API key as `api_key` or set the `OPENAI_API_KEY` environment variable.
 | Key | Description |
 |:---|:---|
 | `OPENAI_BASE_URL` | Custom API base URL (default: `None`) |
-| `OPENAI_MAX_RETRIES` | Retry count on transient errors (default: `3`) |
-| `OPENAI_TIMEOUT` | Request timeout in seconds (default: `240.0`) |
+| `OPENAI_MAX_RETRIES` | How often the OpenAI SDK sends a failed request again on transient errors (default: `3`). Also used for Azure OpenAI |
+| `OPENAI_TIMEOUT` | Request timeout in seconds (default: `240.0`). Also used for Azure OpenAI |
 | `OPENAI_DEFAULT_HEADERS` | Extra HTTP headers sent on each request (default: `None`) |
 
 Additional keyword arguments (such as `max_completion_tokens`) pass through to the [OpenAI Chat Completions API](https://developers.openai.com/api/reference/resources/chat). For `gpt-6*` models, Vision Parse sets `reasoning_effort="none"` by default so `temperature` and `top_p` remain valid. If you set `reasoning_effort` to anything other than `"none"` (for example `"low"` or `None`), `temperature` and `top_p` are left out of the request, as OpenAI refuses them when the model reasons.

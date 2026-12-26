@@ -14,6 +14,7 @@ from .constants import (
     discover_ollama_vision_models,
 )
 from .utils import (
+    PAGE_NAME,
     PRINTED_TEXT,
     ImageData,
     ImageExtractionError,
@@ -130,7 +131,7 @@ def _is_final(error: BaseException) -> bool:
     cause = error.__context__
     if isinstance(cause, _FinalError):
         return True
-    # OpenAI, Ollama and Mistral errors keep the HTTP status in `status_code`, Gemini's in `code`
+    # Ollama and Mistral errors keep the HTTP status in `status_code`, Gemini's in `code`
     status = getattr(cause, "status_code", None) or getattr(cause, "code", None)
     return (
         isinstance(status, int)
@@ -168,6 +169,11 @@ def _async_retry(attempts: int = 3, wait_min: float = 4.0, wait_max: float = 10.
         return wrapper
 
     return decorator
+
+
+def _image_mime(base64_encoded: str) -> str:
+    """Tell a JPEG page from a PNG one by its first bytes, as a page too large as PNG is sent as JPEG."""
+    return "image/jpeg" if base64_encoded.startswith("/9j/") else "image/png"
 
 
 def _is_int_string(value: str) -> bool:
@@ -454,7 +460,6 @@ class LLM:
         image_mode: str | None,
         custom_prompt: str | None,
         detailed_extraction: bool,
-        image_format: str = "png",
         **kwargs,
     ):
         if not isinstance(model_name, str):
@@ -474,7 +479,6 @@ class LLM:
         self.image_mode = image_mode
         self.custom_prompt = custom_prompt
         self.detailed_extraction = detailed_extraction
-        self._image_mime = "image/jpeg" if image_format == "jpeg" else "image/png"
         self.kwargs = kwargs
 
         self.is_azure = bool(
@@ -688,6 +692,8 @@ class LLM:
                         azure_endpoint=azure_endpoint_url,
                         api_key=azure_subscription_key,
                         api_version=api_version,
+                        max_retries=self.openai_config.get("OPENAI_MAX_RETRIES", 3),
+                        timeout=self.openai_config.get("OPENAI_TIMEOUT", 240.0),
                     )
                 except openai.OpenAIError as e:
                     raise LLMError(
@@ -1177,6 +1183,7 @@ class LLM:
         page_number: int,
     ) -> str:
         self._ensure_initialized()
+        PAGE_NAME.set(f"page {page_number + 1}")
         markdown_content = None
         prompt = self.ocr_prompt
         ocr_only = prompt is not None
@@ -1272,8 +1279,9 @@ class LLM:
 
     def _warn_incomplete(self, reason) -> None:
         _get_logger().warning(
-            "%s stopped before the end of the page (%s), so its text is incomplete.",
+            "%s stopped before the end of %s (%s), so its text is incomplete.",
             self.model_name,
+            PAGE_NAME.get(),
             reason,
         )
 
@@ -1426,8 +1434,9 @@ class LLM:
                 self._warn_incomplete("length")
             elif self.ocr_prompt is not None and not text.strip():
                 _get_logger().warning(
-                    "%s gave no text for this page. If the page is not empty, try another `dpi` or model.",
+                    "%s gave no text for %s. If the page is not empty, try another `dpi` or model.",
                     self.model_name,
+                    PAGE_NAME.get(),
                 )
 
             return self._strip_code_fence(text)
@@ -1437,7 +1446,8 @@ class LLM:
             if shared is None:
                 await _close_ollama_async_client(client)
 
-    @_async_retry(attempts=3, wait_min=4.0, wait_max=10.0)
+    # The OpenAI SDK sends a failed call again itself (`OPENAI_MAX_RETRIES`), so it is
+    # not repeated here: with both, one failing page was sent 12 times
     async def _openai(self, base64_encoded: str, prompt: str, structured: bool = False):
         """Process base64-encoded image through OpenAI vision models."""
         self._ensure_initialized()
@@ -1452,7 +1462,7 @@ class LLM:
                         {
                             "type": "image_url",
                             "image_url": {
-                                "url": f"data:{self._image_mime};base64,{base64_encoded}"
+                                "url": f"data:{_image_mime(base64_encoded)};base64,{base64_encoded}"
                             },
                         },
                     ],
@@ -1505,7 +1515,7 @@ class LLM:
                 model=self.model_name,
                 contents=[
                     self._genai.types.Part.from_bytes(
-                        data=image_bytes, mime_type=self._image_mime
+                        data=image_bytes, mime_type=_image_mime(base64_encoded)
                     ),
                     prompt,
                 ],
@@ -1553,7 +1563,7 @@ class LLM:
                     "model": self.model_name,
                     "document": {
                         "type": "image_url",
-                        "image_url": f"data:{self._image_mime};base64,{base64_encoded}",
+                        "image_url": f"data:{_image_mime(base64_encoded)};base64,{base64_encoded}",
                     },
                     **self.kwargs,
                 },
