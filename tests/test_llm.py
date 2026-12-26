@@ -231,7 +231,7 @@ async def test_azure_openai_generate_markdown(
 
 @patch("openai.AsyncAzureOpenAI")
 def test_azure_default_api_version_takes_reasoning_effort(MockAzureOpenAI):
-    """GPT-6 models are sent `reasoning_effort`, which Azure takes from 2024-12-01-preview on."""
+    """`reasoning_effort` can be passed for GPT-6 models, which Azure takes from 2024-12-01-preview on."""
     llm = make_llm(
         model_name="gpt-6-luna",
         openai_config={
@@ -242,7 +242,6 @@ def test_azure_default_api_version_takes_reasoning_effort(MockAzureOpenAI):
     llm._ensure_initialized()
     llm._new_client()
 
-    assert llm.kwargs["reasoning_effort"] == "none"
     assert MockAzureOpenAI.call_args.kwargs["api_version"] >= "2024-12-01-preview"
 
 
@@ -319,9 +318,9 @@ async def test_gemini_is_not_sent_sampling_settings(
 @pytest.mark.parametrize(
     "model_name, options, sampling_sent",
     [
-        ("gpt-6-luna", {}, True),
+        # A GPT-6 model reasons unless told not to, and OpenAI refuses `temperature` and `top_p` then
+        ("gpt-6-luna", {}, False),
         ("gpt-6-luna", {"reasoning_effort": "none"}, True),
-        # OpenAI refuses `temperature` and `top_p` when a GPT-6 model reasons
         ("gpt-6-luna", {"reasoning_effort": "low"}, False),
         ("gpt-6.1-terra", {"reasoning_effort": None}, False),
         ("gpt-4o", {}, True),
@@ -343,6 +342,9 @@ async def test_openai_sampling_settings(
     ):
         assert ("temperature" in call.kwargs) == sampling_sent
         assert ("top_p" in call.kwargs) == sampling_sent
+        # `reasoning_effort` is sent only as the caller gave it
+        sent = {k: v for k, v in call.kwargs.items() if k == "reasoning_effort"}
+        assert sent == options
 
 
 @pytest.mark.asyncio
