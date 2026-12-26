@@ -7,6 +7,7 @@ import json
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import numpy as np
 import pypdfium2 as pdfium
 from PIL import Image
@@ -1037,3 +1038,126 @@ def test_wrong_setting_is_refused_by_name(options, error):
     """Test that a setting of the wrong kind is refused at once, with its name in the message."""
     with pytest.raises(error, match=f"`{next(iter(options))}` must be"):
         VisionParser(**{"model_name": QWEN, **options})
+
+
+def test_pictures_go_to_the_folder_given(tmp_path, monkeypatch):
+    """Test that `image_dir` takes the pictures, so two PDFs with one name keep their own."""
+    monkeypatch.chdir(tmp_path)
+    parser = VisionParser(
+        model_name=QWEN, image_mode="url", page_config=PDFPageConfig(dpi=72)
+    )
+    for folder in ("a", "b"):
+        os.mkdir(folder)
+        picture_pdf(f"{folder}/upload.pdf")
+        pages = parser.convert_pdf(f"{folder}/upload.pdf", image_dir=f"out/{folder}")
+        link = f"![upload_image_1_1.png](out/{folder}/upload_image_1_1.png)"
+        assert pages[0].endswith(link)
+
+    assert sorted(path.as_posix() for path in Path(".").rglob("*.png")) == [
+        "out/a/upload_image_1_1.png",
+        "out/b/upload_image_1_1.png",
+    ]
+
+
+@pytest.mark.parametrize("enable_concurrency", [False, True])
+def test_indra_pictures_go_to_the_folder_given(
+    tmp_path, monkeypatch, enable_concurrency
+):
+    """Test that the local path saves into `image_dir` too, also from its worker threads."""
+    monkeypatch.chdir(tmp_path)
+    indra = MagicMock()
+    indra.load.return_value.ocr.return_value = MagicMock(markdown="text")
+    monkeypatch.setitem(sys.modules, "indra_ocr", indra)
+    picture_pdf("scan.pdf", pages=2)
+
+    parser = VisionParser(
+        model_name="indra-tiny",
+        image_mode="url",
+        page_config=PDFPageConfig(dpi=72),
+        enable_concurrency=enable_concurrency,
+        num_workers=2,
+    )
+    assert parser.convert_pdf("scan.pdf", image_dir=Path("pictures")) == [
+        "text\n\n![scan_image_1_1.png](pictures/scan_image_1_1.png)",
+        "text\n\n![scan_image_2_1.png](pictures/scan_image_2_1.png)",
+    ]
+    assert len(list(Path("pictures").glob("scan_image_*_1.png"))) == 2
+
+
+@pytest.mark.asyncio
+async def test_picture_folder_is_used_inside_a_running_event_loop(
+    tmp_path, monkeypatch
+):
+    """Test that `image_dir` reaches the thread that converts when a loop already runs."""
+    monkeypatch.chdir(tmp_path)
+    picture_pdf("scan.pdf")
+    parser = VisionParser(
+        model_name=QWEN, image_mode="url", page_config=PDFPageConfig(dpi=72)
+    )
+    pages = parser.convert_pdf("scan.pdf", image_dir="pictures")
+
+    assert pages[0].endswith("![scan_image_1_1.png](pictures/scan_image_1_1.png)")
+    assert os.path.isfile("pictures/scan_image_1_1.png")
+
+
+def test_picture_folder_with_a_space_gives_a_link_that_works(tmp_path, monkeypatch):
+    """Test that marks which end a markdown link early are written in their percent form."""
+    monkeypatch.chdir(tmp_path)
+    picture_pdf("scan.pdf")
+    parser = VisionParser(
+        model_name=QWEN, image_mode="url", page_config=PDFPageConfig(dpi=72)
+    )
+    pages = parser.convert_pdf("scan.pdf", image_dir="my pictures (1)/é")
+
+    assert pages[0].endswith(
+        "![scan_image_1_1.png](my%20pictures%20%281%29/é/scan_image_1_1.png)"
+    )
+    assert os.path.isfile("my pictures (1)/é/scan_image_1_1.png")
+
+
+@pytest.mark.parametrize("image_mode", [None, "base64"])
+def test_image_dir_needs_the_url_image_mode(tmp_path, monkeypatch, image_mode):
+    """Test that a picture folder is refused when no picture file would be saved."""
+    monkeypatch.chdir(tmp_path)
+    picture_pdf("scan.pdf")
+    parser = VisionParser(model_name=QWEN, image_mode=image_mode)
+
+    with pytest.raises(ValueError, match="`image_dir` needs `image_mode='url'`"):
+        parser.convert_pdf("scan.pdf", image_dir="pictures")
+    assert not os.path.exists("pictures")
+
+
+@pytest.mark.parametrize(
+    "model_name, option, hint",
+    [
+        (QWEN, "enable_concurency", "Did you mean `enable_concurrency`?"),
+        ("gpt-4o", "skip_failed_page", "Did you mean `skip_failed_pages`?"),
+        ("indra-tiny", "detailed_extration", "Did you mean `detailed_extraction`?"),
+        # An Ollama model option, which Ollama would drop without a word
+        (QWEN, "num_ctxx", "Did you mean `num_ctx`?"),
+        ("gpt-4o", "image_format", "`image_format` is a `PDFPageConfig` setting"),
+        (QWEN, "dpi", "`dpi` is a `PDFPageConfig` setting"),
+        (QWEN, "image_dir", "`image_dir` is an argument of `convert_pdf()`"),
+    ],
+)
+def test_option_that_looks_misspelled_or_misplaced_gets_a_warning(
+    monkeypatch, caplog, model_name, option, hint
+):
+    """Test that an extra option close to a known one is named when the parser is made."""
+    monkeypatch.setitem(sys.modules, "indra_ocr", MagicMock())
+    VisionParser(model_name=model_name, api_key="test-key", **{option: 1})
+    assert f"`{option}`" in caplog.text
+    assert hint in caplog.text
+
+
+def test_options_for_the_model_get_no_warning(monkeypatch, caplog):
+    """Test that options meant for the model pass without a word, known to us or not."""
+    monkeypatch.setitem(sys.modules, "indra_ocr", MagicMock())
+    # `min_p` is an Ollama option that the `ollama` package does not list
+    VisionParser(model_name=QWEN, num_ctx=4096, top_k=20, min_p=0.05, seed=1)
+    VisionParser(model_name="gpt-4o", api_key="test-key", max_tokens=100, seed=1)
+    # Only Ollama models take Ollama's options
+    VisionParser(model_name="gpt-4o", api_key="test-key", num_ctxx=4096)
+    VisionParser(model_name="indra-tiny", threads=2, furniture=False)
+    assert "Did you mean" not in caplog.text
+    assert "is a `PDFPageConfig` setting" not in caplog.text

@@ -56,19 +56,21 @@ class VisionParser:
 | `ollama_config` | `None` | Dict with `OLLAMA_HOST`, `OLLAMA_REQUEST_TIMEOUT`, `OLLAMA_KEEP_ALIVE` |
 | `openai_config` | `None` | Dict with OpenAI or Azure OpenAI settings (see [Model Configuration](/model_config)) |
 | `gemini_config` | `None` | Dict of keyword arguments passed to `google.genai.Client` |
-| `image_mode` | `None` | `"url"` saves extracted pictures as `<pdf name>_image_<page>_<number>.png`, `"base64"` embeds data URIs, `None` omits pictures |
+| `image_mode` | `None` | `"url"` saves extracted pictures as `<pdf name>_image_<page>_<number>.png` in the working directory, or in the `image_dir` given to `convert_pdf`, `"base64"` embeds data URIs, `None` omits pictures |
 | `custom_prompt` | `None` | Extra instructions appended to the default markdown prompt (ignored by OCR-only models) |
 | `detailed_extraction` | `False` | Runs a JSON layout-inspection pass before markdown generation (ignored by OCR-only models) |
 | `enable_concurrency` | `False` | Processes multiple pages in parallel (bounded automatically by available RAM for local models) |
 | `num_workers` | `None` | Worker limit when `enable_concurrency=True` (must be `>= 1`); auto-detected from CPU/GPU and RAM when `None` |
 | `skip_failed_pages` | `False` | Leaves a page that fails as an empty string and converts the rest, instead of raising `VisionParserError`. The reasons are in `parser.failed_pages` |
-| `**kwargs` | `{}` | Forwarded to the active provider (`indra_ocr.load`, `PaddleOCRVL`, Ollama `options`, OpenAI `chat.completions.create` / `beta.chat.completions.parse`, Gemini `GenerateContentConfig`, or Mistral JSON payload) |
+| `**kwargs` | `{}` | Forwarded to the active provider (`indra_ocr.load`, `PaddleOCRVL`, Ollama `options`, OpenAI `chat.completions.create` / `beta.chat.completions.parse`, Gemini `GenerateContentConfig`, or Mistral JSON payload). A name that looks like a misspelled Vision Parse or Ollama option, or that belongs to `PDFPageConfig` or `convert_pdf`, logs a warning with the likely fix and is still forwarded |
 
 ### Methods
 
-#### `convert_pdf(pdf_path) -> list[str]`
+#### `convert_pdf(pdf_path, image_dir=None) -> list[str]`
 
 Converts every page in `pdf_path` (`str` or `os.PathLike`) and returns one markdown string per page in page order.
+
+- `image_dir` (`str` or `os.PathLike`, optional) is the folder for the picture files of `image_mode="url"`. It is created if it does not exist. The links in the markdown use the folder as you gave it. A relative folder is taken from the working directory, so save the markdown there, or give an absolute path. Without `image_dir`, the files go to the working directory. Raises `ValueError` with any other `image_mode`.
 
 - Raises `FileNotFoundError` if the path does not exist or is not a file.
 - Raises `UnsupportedFileError` if the file extension is not `.pdf`.

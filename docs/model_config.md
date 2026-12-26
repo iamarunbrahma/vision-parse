@@ -19,6 +19,8 @@ Pass these keys in `ollama_config`:
 
 Model parameters from the [Ollama Modelfile documentation](https://docs.ollama.com/modelfile#valid-parameters-and-values) can be passed as extra keyword arguments to `VisionParser`, such as `num_ctx=16384` (default `8192`), `num_gpu`, or `num_thread`. OCR-only Ollama models (`glm-ocr`, `deepseek-ocr`, `deepseek-ocr:3b`) ignore `temperature` and `top_p` and keep Ollama's built-in temperature 0.
 
+Ollama drops an option it does not know without an error. Vision Parse logs a warning for a name that is close to a known one, such as `num_ctxx`, but it cannot tell for other names, so check their spelling.
+
 `OLLAMA_NUM_PARALLEL` is configured on the Ollama server when you start it:
 
 ```bash
@@ -57,9 +59,13 @@ Pass your API key as `api_key` or set the `GEMINI_API_KEY` (or `GOOGLE_API_KEY`)
 
 `temperature` and `top_p` are not sent to Gemini: Google deprecated them for these models and ignores them.
 
+A request that fails for a passing reason, such as a rate limit, is sent up to 3 times. When Gemini's error names a time to wait, the next try waits that long (up to 60 seconds); otherwise it waits 4 seconds.
+
 ## Mistral OCR
 
 Pass your API key as `api_key` or set the `MISTRAL_API_KEY` environment variable. Extra keyword arguments are merged into the JSON body sent to the [Mistral OCR endpoint](https://docs.mistral.ai/api/endpoint/ocr).
+
+A request that fails for a passing reason, such as a rate limit, is sent up to 3 times. When the answer has a `Retry-After` header, the next try waits that long (up to 60 seconds); otherwise it waits 4 seconds.
 
 ## Indra OCR
 

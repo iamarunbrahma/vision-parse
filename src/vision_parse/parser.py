@@ -104,6 +104,45 @@ class UnsupportedFileError(Exception):
     pass
 
 
+def _warn_about_options(options: dict, provider: str) -> None:
+    """Name each extra option that looks like a misplaced or misspelled setting.
+
+    Extra options go to the model as they are, so a slip in a name shows only when a
+    page is converted, or never: Ollama drops an option it does not know.
+    """
+    import difflib
+    import inspect
+
+    known = [
+        name
+        for name in inspect.signature(VisionParser.__init__).parameters
+        if name not in ("self", "kwargs")
+    ]
+    if provider == "ollama":
+        import ollama
+
+        # Ollama takes more options than the package lists, so a name is not
+        # wrong for being absent here, only for being close to one that is here
+        known += ollama.Options.model_fields
+
+    for name in options:
+        if name in known:
+            continue
+        if name in PDFPageConfig.__slots__:
+            what = "is a `PDFPageConfig` setting"
+            fix = f"Use `page_config=PDFPageConfig({name}=...)`."
+        elif name == "image_dir":
+            what, fix = "is an argument of `convert_pdf()`", "Give it there."
+        else:
+            close = difflib.get_close_matches(name, known, n=1, cutoff=0.85)
+            if not close:
+                continue
+            what, fix = "is not a known option", f"Did you mean `{close[0]}`?"
+        _get_logger().warning(
+            "`%s` %s, so it is passed to the model as it is. %s", name, what, fix
+        )
+
+
 class VisionParserError(Exception):
     """Custom exception for handling Markdown Parser errors."""
 
@@ -183,6 +222,8 @@ class VisionParser:
             custom_prompt=custom_prompt,
             **kwargs,
         )
+        if kwargs:
+            _warn_about_options(kwargs, self.llm.provider)
         if page_config is None and self.llm.provider in ("indra", "paddle"):
             # These are made for about 200 dpi, and are slower at the default
             self.page_config = PDFPageConfig(dpi=200)
@@ -466,14 +507,16 @@ class VisionParser:
             if i in errors or page is not None
         ]
 
-    def _convert_document_local(self, pdf_path: str, stop: Event) -> list[str]:
+    def _convert_document_local(
+        self, pdf_path: str, stop: Event, picture_prefix: str
+    ) -> list[str]:
         """Direct synchronous conversion for Indra/Paddle with zero PNG/base64 or asyncio overhead."""
         import pypdfium2 as pdfium
         import tqdm as _tqdm
 
         with _PDFIUM_LOCK:
             pdf_document = pdfium.PdfDocument(pdf_path)
-        prefix_token = PICTURE_PREFIX.set(_picture_prefix(pdf_path))
+        prefix_token = PICTURE_PREFIX.set(picture_prefix)
         try:
             with _PDFIUM_LOCK:
                 if self.page_config.include_annotations:
@@ -725,7 +768,9 @@ class VisionParser:
                 f"Failed to convert page {page_number + 1}: {str(e)}"
             ) from e
 
-    async def _convert_document(self, pdf_path, stop: Event) -> list[str]:
+    async def _convert_document(
+        self, pdf_path, stop: Event, picture_prefix: str
+    ) -> list[str]:
         """Convert pages sequentially or via a sliding concurrency window sharing one HTTP client."""
         import asyncio
         import pypdfium2 as pdfium
@@ -734,7 +779,7 @@ class VisionParser:
         batch_size = self.num_workers if self.enable_concurrency else 1
         with _PDFIUM_LOCK:
             pdf_document = pdfium.PdfDocument(pdf_path)
-        prefix_token = PICTURE_PREFIX.set(_picture_prefix(pdf_path))
+        prefix_token = PICTURE_PREFIX.set(picture_prefix)
         try:
             with _PDFIUM_LOCK:
                 if self.page_config.include_annotations:
@@ -829,8 +874,12 @@ class VisionParser:
             with _PDFIUM_LOCK:
                 pdf_document.close()
 
-    def convert_pdf(self, pdf_path) -> list[str]:
-        """Convert all pages in the given PDF file to markdown text."""
+    def convert_pdf(self, pdf_path, image_dir=None) -> list[str]:
+        """Convert all pages in the given PDF file to markdown text.
+
+        With `image_mode="url"`, `image_dir` is the folder the pictures are saved in
+        (the working folder when it is not given).
+        """
         self.failed_pages = {}
         path_str = os.fsdecode(pdf_path)
 
@@ -840,11 +889,21 @@ class VisionParser:
         if os.path.splitext(path_str)[1].lower() != ".pdf":
             raise UnsupportedFileError(f"File is not a PDF: {pdf_path}")
 
+        picture_prefix = _picture_prefix(path_str)
+        if image_dir is not None:
+            if self.llm.image_mode != "url":
+                raise ValueError(
+                    "`image_dir` needs `image_mode='url'`, as no picture file is saved otherwise"
+                )
+            image_dir = os.fsdecode(image_dir)
+            os.makedirs(image_dir, exist_ok=True)
+            picture_prefix = os.path.join(image_dir, picture_prefix)
+
         stop = Event()
 
         if self._can_use_local_sync():
             try:
-                return self._convert_document_local(path_str, stop)
+                return self._convert_document_local(path_str, stop, picture_prefix)
             except KeyboardInterrupt:
                 stop.set()
                 with _PDFIUM_LOCK:
@@ -869,7 +928,9 @@ class VisionParser:
 
         if not has_running_loop:
             try:
-                return asyncio.run(self._convert_document(path_str, stop))
+                return asyncio.run(
+                    self._convert_document(path_str, stop, picture_prefix)
+                )
             except KeyboardInterrupt:
                 # Leaving Python while PDFium draws a page crashes, so wait for that page
                 stop.set()
@@ -891,7 +952,9 @@ class VisionParser:
 
         def run() -> None:
             try:
-                result.set_result(asyncio.run(self._convert_document(path_str, stop)))
+                result.set_result(
+                    asyncio.run(self._convert_document(path_str, stop, picture_prefix))
+                )
             except BaseException as e:
                 result.set_exception(e)
 

@@ -140,6 +140,36 @@ def _is_final(error: BaseException) -> bool:
     )
 
 
+def _asked_wait(error: BaseException) -> float | None:
+    """Give the seconds a provider asked to wait before the next try, if it named up to a minute."""
+    cause = error.__context__
+    try:
+        asked = cause.response.headers.get("retry-after")
+    except AttributeError:
+        asked = None
+    if asked is None:
+        try:
+            # Gemini names the wait in the error body, as "34.5s" or "900ms"
+            asked = next(
+                entry["retryDelay"]
+                for entry in cause.details["error"]["details"]
+                if "RetryInfo" in entry.get("@type", "")
+            )
+        except (AttributeError, LookupError, TypeError, StopIteration):
+            return None
+    try:
+        asked = str(asked)
+        seconds = (
+            float(asked[:-2]) / 1000
+            if asked.endswith("ms")
+            else float(asked.rstrip("s"))
+        )
+    except ValueError:
+        return None
+    # A longer wait means a used-up quota, which the tries that are left would not outlast
+    return seconds if 0 < seconds <= 60 else None
+
+
 def _async_retry(attempts: int = 3, wait_min: float = 4.0, wait_max: float = 10.0):
     """Lightweight exponential-backoff retry decorator."""
 
@@ -159,10 +189,12 @@ def _async_retry(attempts: int = 3, wait_min: float = 4.0, wait_max: float = 10.
                     if attempt >= retry_state.attempts or _is_final(error):
                         raise
                     sleep_fn = retry_state.sleep or asyncio.sleep
-                    delay = min(
-                        retry_state.wait_max,
-                        max(retry_state.wait_min, float(2 ** (attempt - 1))),
-                    )
+                    delay = _asked_wait(error)
+                    if delay is None:
+                        delay = min(
+                            retry_state.wait_max,
+                            max(retry_state.wait_min, float(2 ** (attempt - 1))),
+                        )
                     await sleep_fn(delay)
 
         wrapper.retry = retry_state
@@ -1189,8 +1221,20 @@ class LLM:
 
     @staticmethod
     def _format_picture_links(images) -> str:
+        import re
+        from urllib.parse import quote
+
+        def address(path: str) -> str:
+            # A space or a bracket in the folder's name would end the link early
+            return re.sub(
+                r"[^\w./:~-]",
+                lambda mark: quote(mark.group()),
+                path.replace(os.sep, "/"),
+            )
+
         return "".join(
-            f"\n\n![{image.image_url}]({image.base64_encoded or image.image_url})"
+            f"\n\n![{os.path.basename(image.image_url)}]"
+            f"({image.base64_encoded or address(image.image_url)})"
             for image in images
         )
 
@@ -1588,6 +1632,7 @@ class LLM:
             if response.is_error:
                 error = LLMError(f"{response.status_code} {response.text}")
                 error.status_code = response.status_code
+                error.response = response
                 raise error
 
             # Each picture leaves a link to a file that was not sent back

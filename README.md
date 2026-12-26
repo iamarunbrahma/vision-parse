@@ -40,6 +40,9 @@ Vision Parse converts regular and scanned PDF pages into markdown, keeping text,
 - A failing OpenAI or Azure request is sent again only by the OpenAI SDK (`OPENAI_MAX_RETRIES`, default 3), so a page is sent 4 times at most and no longer 12. Azure now takes `OPENAI_MAX_RETRIES` and `OPENAI_TIMEOUT` too.
 - `skip_failed_pages=True` leaves a page that fails as an empty string and converts the rest, with the reasons in `parser.failed_pages`. Without it, `error.finished_pages` holds every page that finished, including pages after the failed one when `enable_concurrency=True`.
 - When Ollama is not running, the error says so. It used to say that the model is not supported, or that it could not be downloaded.
+- `convert_pdf(pdf_path, image_dir="...")` saves the picture files of `image_mode="url"` in that folder instead of the working directory, so PDFs with the same file name can keep their own pictures.
+- An option that looks misspelled or misplaced, such as `enable_concurency=True` or `image_format="jpeg"` given to `VisionParser`, logs a warning with the likely fix when the parser is created. It used to fail only when a page was converted, and an Ollama model dropped it without a word.
+- When Gemini or Mistral answers a rate limit with a time to wait, the next try waits that long (up to 60 seconds) instead of a fixed 4 seconds.
 - A page that is over 8 MB as PNG, such as a noisy scan or a full-page photo, is sent as JPEG. This keeps a page under the 20 MB that Gemini takes in one request.
 - Warnings about a page that was cut short or came back empty name the page.
 
@@ -237,6 +240,12 @@ with VisionParser(
 
 If a page fails, `convert_pdf` raises `VisionParserError`. Any pages converted before the failure are available in `error.converted_pages`, and every page that finished, by page number, in `error.finished_pages`. Pass `skip_failed_pages=True` to leave a failed page as an empty string and convert the rest; `parser.failed_pages` then gives the reason for each.
 
+With `image_mode="url"`, the picture files go to the working directory. Pass `image_dir` to choose another folder, for example one per PDF:
+
+```python
+pages = parser.convert_pdf("input_document.pdf", image_dir="input_document_pictures")
+```
+
 `convert_pdf` blocks until the whole PDF is done. In an async app such as FastAPI, run it in a thread so other requests are still served:
 
 ```python
@@ -321,12 +330,12 @@ See [Supported Models](https://vision-parse.arunbrahma.com/models) for Python ve
 | `ollama_config` | Ollama host, timeout, and keep-alive settings | `dict` |
 | `openai_config` | OpenAI or Azure OpenAI settings | `dict` |
 | `gemini_config` | Arguments forwarded to `genai.Client` | `dict` |
-| `image_mode` | `"url"` saves pictures as `<pdf name>_image_<page>_<number>.png` in the working directory and links them; `"base64"` embeds data URIs; `None` (default) skips pictures | `str` |
+| `image_mode` | `"url"` saves pictures as `<pdf name>_image_<page>_<number>.png` in the working directory, or in the `image_dir` given to `convert_pdf`, and links them; `"base64"` embeds data URIs; `None` (default) skips pictures | `str` |
 | `detailed_extraction` | Two-pass extraction that inspects page layout before writing markdown (ignored by OCR-only models) | `bool` |
 | `enable_concurrency` | Process multiple pages in parallel (automatically bounded by available RAM for local models) | `bool` |
 | `num_workers` | Maximum pages processed at once when `enable_concurrency=True` (auto-detected from CPU/GPU and RAM when `None`) | `int` |
 | `skip_failed_pages` | Leave a page that fails as an empty string and convert the rest, instead of raising `VisionParserError` (defaults to `False`; the reasons are in `parser.failed_pages`) | `bool` |
-| `**kwargs` | Provider-specific options forwarded to `indra_ocr.load`, `PaddleOCRVL`, Ollama `options`, OpenAI chat completions, Gemini `GenerateContentConfig`, or the Mistral OCR payload | `Any` |
+| `**kwargs` | Provider-specific options forwarded to `indra_ocr.load`, `PaddleOCRVL`, Ollama `options`, OpenAI chat completions, Gemini `GenerateContentConfig`, or the Mistral OCR payload. A name that looks like a misspelled or misplaced Vision Parse option logs a warning | `Any` |
 
 See [Model Configuration](https://vision-parse.arunbrahma.com/model_config) for provider options and [API Reference](https://vision-parse.arunbrahma.com/api-reference) for full signatures and exceptions.
 
