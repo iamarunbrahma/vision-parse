@@ -120,6 +120,8 @@ Set `image_mode` to keep pictures found on each page:
 - `image_mode="base64"` embeds each figure directly as a `data:image/png;base64,...` link.
 - `image_mode=None` (default) skips image extraction.
 
+A picture is saved no finer than it is stored in the PDF (150 dpi at least), so a higher `dpi` does not make its file larger. A figure made of drawings has no stored resolution and is saved at the page's `dpi`.
+
 ## Handle partial failures
 
 If one page fails, `convert_pdf()` raises `VisionParserError` and preserves every page converted before the failure in `err.converted_pages`:

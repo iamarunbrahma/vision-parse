@@ -56,7 +56,7 @@ class VisionParser:
 | `ollama_config` | `None` | Dict with `OLLAMA_HOST`, `OLLAMA_REQUEST_TIMEOUT`, `OLLAMA_KEEP_ALIVE` |
 | `openai_config` | `None` | Dict with OpenAI or Azure OpenAI settings (see [Model Configuration](/model_config)) |
 | `gemini_config` | `None` | Dict of keyword arguments passed to `google.genai.Client` |
-| `image_mode` | `None` | `"url"` saves extracted pictures as `<pdf name>_image_<page>_<number>.png` in the working directory, or in the `image_dir` given to `convert_pdf`, `"base64"` embeds data URIs, `None` omits pictures |
+| `image_mode` | `None` | `"url"` saves extracted pictures as `<pdf name>_image_<page>_<number>.png` in the working directory, or in the `image_dir` given to `convert_pdf`, `"base64"` embeds data URIs, `None` omits pictures. A picture is saved no finer than it is stored in the PDF (150 dpi at least), so a higher `dpi` does not make its file larger |
 | `custom_prompt` | `None` | Extra instructions appended to the default markdown prompt (ignored by OCR-only models) |
 | `detailed_extraction` | `False` | Runs a JSON layout-inspection pass before markdown generation (ignored by OCR-only models). If that pass is refused or its answer can't be read, the page is converted without it. If the provider gives no answer, the page fails without a second round of tries |
 | `enable_concurrency` | `False` | Processes multiple pages in parallel (bounded automatically by available RAM for local models) |
