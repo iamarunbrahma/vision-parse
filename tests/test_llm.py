@@ -1252,3 +1252,62 @@ def test_printed_picture_link_stays_text_whatever_is_near_it(text, kept):
         assert LLM._drop_model_pictures(text) == kept
     finally:
         PRINTED_TEXT.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "asked, waits",
+    [
+        ("20", [20.0, 20.0]),
+        ("0.5", [0.5, 0.5]),
+        # No time named, one that is no number, and one over a minute keep the usual wait
+        (None, [4.0, 4.0]),
+        ("soon", [4.0, 4.0]),
+        ("3600", [4.0, 4.0]),
+    ],
+)
+@patch("httpx.AsyncClient.post")
+async def test_mistral_waits_as_long_as_the_provider_asks(mock_post, asked, waits):
+    """Test that the `Retry-After` time of a rate limit is waited before the next try."""
+    headers = {} if asked is None else {"Retry-After": asked}
+    mock_post.return_value = httpx.Response(429, text="slow down", headers=headers)
+    llm = make_llm(model_name="mistral-ocr-latest", api_key="test-key")
+    sleep = AsyncMock()
+
+    with patch.object(LLM._mistral.retry, "sleep", sleep):
+        with pytest.raises(LLMError, match="429 slow down"):
+            await llm.generate_markdown("", None, 0)
+    assert [call.args[0] for call in sleep.call_args_list] == waits
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "details, headers, waits",
+    [
+        # Gemini names the wait in the error body
+        ([{"@type": "x/google.rpc.RetryInfo", "retryDelay": "34.5s"}], {}, [34.5] * 2),
+        ([{"@type": "x/google.rpc.RetryInfo", "retryDelay": "900ms"}], {}, [0.9] * 2),
+        ([{"@type": "x/google.rpc.RetryInfo", "retryDelay": "3600s"}], {}, [4.0] * 2),
+        ([{"@type": "x/google.rpc.QuotaFailure"}], {}, [4.0] * 2),
+        ([], {"Retry-After": "20"}, [20.0] * 2),
+    ],
+)
+@patch("google.genai.Client")
+async def test_gemini_waits_as_long_as_the_provider_asks(
+    mock_client, details, headers, waits
+):
+    """Test that the wait a Gemini rate limit names is kept before the next try."""
+    client = mock_client.return_value
+    client.aio = AsyncMock()
+    client.aio.models.generate_content.side_effect = genai_errors.ClientError(
+        429,
+        {"error": {"message": "Quota exceeded", "details": details}},
+        httpx.Response(429, headers=headers),
+    )
+    llm = make_llm(model_name="gemini-3.5-flash-lite", api_key="test-key")
+    sleep = AsyncMock()
+
+    with patch.object(LLM._gemini.retry, "sleep", sleep):
+        with pytest.raises(LLMError, match="Quota exceeded"):
+            await llm.generate_markdown("", None, 0)
+    assert [call.args[0] for call in sleep.call_args_list] == waits
