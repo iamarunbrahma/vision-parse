@@ -298,13 +298,7 @@ def test_filled_form_fields_are_drawn(tmp_path, include_annotations, darkest):
 def four_pages(tmp_path):
     pdf = pdfium.PdfDocument.new()
     for _ in range(4):
-        # A black square, as a blank page is not sent to the model
-        page = pdf.new_page(200, 200)
-        square = pdfium.PdfImage.new(pdf)
-        square.set_bitmap(pdfium.PdfBitmap.from_pil(Image.new("RGB", (8, 8))))
-        square.set_matrix(pdfium.PdfMatrix().scale(20, 20).translate(90, 90))
-        page.insert_obj(square)
-        page.gen_content()
+        pdf.new_page(200, 200)
     pdf.save(tmp_path / "four_pages.pdf")
     return tmp_path / "four_pages.pdf"
 
@@ -1095,18 +1089,20 @@ def test_shared_parallel_indra_parser_never_races_same_reader(four_pages, monkey
         assert results == [["ok"] * 4] * 6
 
 
-def test_blank_page_is_not_sent_to_the_model(tmp_path, mock_ollama_client):
-    """Test that an empty page gives no text. A model asked to read one makes text up."""
+def test_blank_page_is_sent_to_the_model(tmp_path, mock_ollama_client):
+    """Test that an empty page is read by the model like any other page."""
     pdf = pdfium.PdfDocument.new()
     pdf.new_page(200, 200)
     pdf.save(tmp_path / "blank.pdf")
+    chat = mock_ollama_client.return_value.chat
+    chat.return_value = {"message": {"content": "text"}}
 
     for image_mode in (None, "url"):
         parser = VisionParser(
             model_name=QWEN, image_mode=image_mode, page_config=PDFPageConfig(dpi=36)
         )
-        assert parser.convert_pdf(tmp_path / "blank.pdf") == [""]
-    mock_ollama_client.return_value.chat.assert_not_called()
+        assert parser.convert_pdf(tmp_path / "blank.pdf") == ["text"]
+    assert chat.call_count == 2
 
 
 def test_conversion_works_without_stderr(four_pages, monkeypatch):
