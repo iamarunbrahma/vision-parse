@@ -1062,7 +1062,6 @@ def test_shared_parallel_indra_parser_never_races_same_reader(four_pages, monkey
         def __init__(self):
             self._busy = False
             self._guard = threading.Lock()
-            self.ocr_obj = SimpleNamespace(pool=None)
 
         def ocr(self, image):
             with self._guard:
