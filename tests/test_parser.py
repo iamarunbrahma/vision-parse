@@ -874,6 +874,21 @@ def test_low_ram_caps_workers_render_concurrency_and_page_pixels(monkeypatch):
     fake_pool.shutdown.assert_called_once_with(wait=True)
 
 
+@pytest.mark.parametrize("cores, workers", [(8, 4), (32, 8), (96, 8)])
+def test_default_num_workers_stops_at_eight_without_a_gpu(monkeypatch, cores, workers):
+    """Test that a server with many cores and no GPU does not convert half that many pages at once."""
+    import shutil
+    from vision_parse import utils as utils_mod
+
+    monkeypatch.setattr(utils_mod, "_DEFAULT_NUM_WORKERS", None)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "cpu_count", lambda: cores)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(utils_mod, "get_available_memory_bytes", lambda: 256 * 1024**3)
+
+    assert utils_mod.get_default_num_workers() == workers
+
+
 def test_url_image_mode_leaves_no_orphan_files_on_api_error(tmp_path, monkeypatch):
     """Test that cropping early for low RAM does not write PNG files if the API call fails."""
     monkeypatch.chdir(tmp_path)

@@ -58,9 +58,9 @@ class VisionParser:
 | `gemini_config` | `None` | Dict of keyword arguments passed to `google.genai.Client` |
 | `image_mode` | `None` | `"url"` saves extracted pictures as `<pdf name>_image_<page>_<number>.png` in the working directory, or in the `image_dir` given to `convert_pdf`, `"base64"` embeds data URIs, `None` omits pictures |
 | `custom_prompt` | `None` | Extra instructions appended to the default markdown prompt (ignored by OCR-only models) |
-| `detailed_extraction` | `False` | Runs a JSON layout-inspection pass before markdown generation (ignored by OCR-only models) |
+| `detailed_extraction` | `False` | Runs a JSON layout-inspection pass before markdown generation (ignored by OCR-only models). If that pass is refused or its answer can't be read, the page is converted without it. If the provider gives no answer, the page fails without a second round of tries |
 | `enable_concurrency` | `False` | Processes multiple pages in parallel (bounded automatically by available RAM for local models) |
-| `num_workers` | `None` | Worker limit when `enable_concurrency=True` (must be `>= 1`); auto-detected from CPU/GPU and RAM when `None` |
+| `num_workers` | `None` | Worker limit when `enable_concurrency=True` (must be `>= 1`); auto-detected from CPU/GPU and RAM when `None`, 8 at most |
 | `skip_failed_pages` | `False` | Leaves a page that fails as an empty string and converts the rest, instead of raising `VisionParserError`. The reasons are in `pages.failed_pages`, on the list that `convert_pdf` returns |
 | `**kwargs` | `{}` | Forwarded to the active provider (`indra_ocr.load`, `PaddleOCRVL`, Ollama `options`, OpenAI `chat.completions.create` / `beta.chat.completions.parse`, Gemini `GenerateContentConfig`, or Mistral JSON payload). A name that looks like a misspelled Vision Parse or Ollama option, or that belongs to `PDFPageConfig` or `convert_pdf`, logs a warning with the likely fix and is still forwarded |
 

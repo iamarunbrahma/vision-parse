@@ -45,6 +45,8 @@ Vision Parse converts regular and scanned PDF pages into markdown, keeping text,
 - When Gemini or Mistral answers a rate limit with a time to wait, the next try waits that long (up to 60 seconds) instead of a fixed 4 seconds.
 - A page that is over 8 MB as PNG, such as a noisy scan or a full-page photo, is sent as JPEG. This keeps a page under the 20 MB that Gemini takes in one request.
 - Warnings about a page that was cut short or came back empty name the page.
+- With `enable_concurrency=True` and no `num_workers`, at most 8 pages are converted at once. A server with many cores and no GPU used to convert half as many pages at once as it has cores, such as 48 on 96 cores.
+- With `detailed_extraction=True`, a page is no longer sent a second round of times when the provider gave no answer (an HTTP 5xx or 429, a time limit, a failed connection). A failing page is now sent as often as without it, such as 4 times on OpenAI instead of 8.
 
 ## Documentation
 
@@ -333,7 +335,7 @@ See [Supported Models](https://vision-parse.arunbrahma.com/models) for Python ve
 | `image_mode` | `"url"` saves pictures as `<pdf name>_image_<page>_<number>.png` in the working directory, or in the `image_dir` given to `convert_pdf`, and links them; `"base64"` embeds data URIs; `None` (default) skips pictures | `str` |
 | `detailed_extraction` | Two-pass extraction that inspects page layout before writing markdown (ignored by OCR-only models) | `bool` |
 | `enable_concurrency` | Process multiple pages in parallel (automatically bounded by available RAM for local models) | `bool` |
-| `num_workers` | Maximum pages processed at once when `enable_concurrency=True` (auto-detected from CPU/GPU and RAM when `None`) | `int` |
+| `num_workers` | Maximum pages processed at once when `enable_concurrency=True` (auto-detected from CPU/GPU and RAM when `None`, 8 at most) | `int` |
 | `skip_failed_pages` | Leave a page that fails as an empty string and convert the rest, instead of raising `VisionParserError` (defaults to `False`; the reasons are in `pages.failed_pages`, on the list that `convert_pdf` returns) | `bool` |
 | `**kwargs` | Provider-specific options forwarded to `indra_ocr.load`, `PaddleOCRVL`, Ollama `options`, OpenAI chat completions, Gemini `GenerateContentConfig`, or the Mistral OCR payload. A name that looks like a misspelled or misplaced Vision Parse option logs a warning | `Any` |
 

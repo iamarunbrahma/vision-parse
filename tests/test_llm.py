@@ -1311,3 +1311,60 @@ async def test_gemini_waits_as_long_as_the_provider_asks(
         with pytest.raises(LLMError, match="Quota exceeded"):
             await llm.generate_markdown("", None, 0)
     assert [call.args[0] for call in sleep.call_args_list] == waits
+
+
+def chained(error, *causes):
+    """Chain errors the way an HTTP library wraps the one it met."""
+    link = error
+    for cause in causes:
+        link.__cause__ = cause
+        link = cause
+    return error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ollama.ResponseError("overloaded", 503),
+        ollama.ResponseError("too many requests", 429),
+        genai_errors.ServerError(
+            503, {"error": {"message": "unavailable"}}, httpx.Response(503)
+        ),
+        ConnectionError("Failed to connect to Ollama"),
+        chained(httpx.ReadTimeout("timed out"), TimeoutError()),
+        chained(
+            openai.APIConnectionError(request=httpx.Request("POST", "http://test")),
+            httpx.ConnectError("refused"),
+            ConnectionRefusedError(),
+        ),
+    ],
+)
+async def test_detailed_extraction_has_one_round_of_tries_when_no_answer_comes(
+    mock_ollama_client, failure
+):
+    """Test that a provider that is down, busy or too slow is not sent the simple request as well."""
+    chat = mock_ollama_client.return_value.chat
+    chat.side_effect = failure
+    llm = make_llm(detailed_extraction=True)
+
+    with patch.object(LLM._ollama.retry, "sleep", AsyncMock()):
+        with pytest.raises(LLMError, match="Ollama Model processing failed"):
+            await llm.generate_markdown("", None, 0)
+    assert chat.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_detailed_extraction_falls_back_when_its_request_is_refused(
+    mock_ollama_client,
+):
+    """Test that the simple request is still sent when the provider rejects the detailed one."""
+    chat = mock_ollama_client.return_value.chat
+    chat.side_effect = [
+        ollama.ResponseError("format is not supported", 400),
+        {"message": {"content": "Simple text"}},
+    ]
+    llm = make_llm(detailed_extraction=True)
+
+    assert await llm.generate_markdown("", None, 0) == "Simple text"
+    assert chat.call_count == 2
