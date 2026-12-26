@@ -8,7 +8,6 @@ from threading import Lock
 from .constants import (
     LOCAL_MODEL_MEMORY_MB,
     OCR_PROMPTS,
-    OCR_RETRY_PROMPTS,
     OLLAMA_SOURCES,
     SUPPORTED_MODELS,
     discover_ollama_vision_models,
@@ -519,7 +518,6 @@ class LLM:
         self.model_name = model_name
         # Ollama adds a tag to the name, such as "glm-ocr:latest"
         self.ocr_prompt = OCR_PROMPTS.get(model_name.split(":")[0])
-        self.ocr_retry_prompt = OCR_RETRY_PROMPTS.get(model_name.split(":")[0])
         self.api_key = api_key
         self.ollama_config = ollama_config or {}
         self.openai_config = openai_config or {}
@@ -555,7 +553,6 @@ class LLM:
         self._indra_lock = Lock()
         self._paddle_lock = Lock()
         self._indra_reader = None
-        self._indra_workers: list = []
         self._indra_slots: list = []
         self._paddle_reader = None
         self._genai = None
@@ -715,44 +712,38 @@ class LLM:
         elif self.provider == "openai":
             if self.is_azure:
                 try:
-                    import openai
                     from openai import AsyncAzureOpenAI
                 except ImportError:
                     raise ImportError(
                         "OpenAI is not installed. Please install it using pip install 'vision-parse[openai]'."
                     )
 
-                try:
-                    azure_subscription_key = (
-                        self.openai_config.get("AZURE_OPENAI_API_KEY")
-                        or self.api_key
-                        or os.getenv("AZURE_OPENAI_API_KEY")
-                    )
-                    azure_endpoint_url = self.openai_config.get("AZURE_ENDPOINT_URL")
+                azure_subscription_key = (
+                    self.openai_config.get("AZURE_OPENAI_API_KEY")
+                    or self.api_key
+                    or os.getenv("AZURE_OPENAI_API_KEY")
+                )
+                azure_endpoint_url = self.openai_config.get("AZURE_ENDPOINT_URL")
 
-                    if not azure_endpoint_url or not azure_subscription_key:
-                        raise LLMError(
-                            "Set `AZURE_ENDPOINT_URL` and `AZURE_OPENAI_API_KEY` environment variables in `openai_config` parameter"
-                        )
-
-                    # Azure refuses `reasoning_effort`, which GPT-6 models are sent,
-                    # on versions before 2024-12-01-preview
-                    api_version = self.openai_config.get(
-                        "AZURE_OPENAI_API_VERSION", "2025-04-01-preview"
-                    )
-
-                    self._new_client = partial(
-                        AsyncAzureOpenAI,
-                        azure_endpoint=azure_endpoint_url,
-                        api_key=azure_subscription_key,
-                        api_version=api_version,
-                        max_retries=self.openai_config.get("OPENAI_MAX_RETRIES", 3),
-                        timeout=self.openai_config.get("OPENAI_TIMEOUT", 240.0),
-                    )
-                except openai.OpenAIError as e:
+                if not azure_endpoint_url or not azure_subscription_key:
                     raise LLMError(
-                        f"Unable to initialize Azure OpenAI client: {str(e)}"
+                        "Set `AZURE_ENDPOINT_URL` and `AZURE_OPENAI_API_KEY` environment variables in `openai_config` parameter"
                     )
+
+                # Azure refuses `reasoning_effort`, which GPT-6 models are sent,
+                # on versions before 2024-12-01-preview
+                api_version = self.openai_config.get(
+                    "AZURE_OPENAI_API_VERSION", "2025-04-01-preview"
+                )
+
+                self._new_client = partial(
+                    AsyncAzureOpenAI,
+                    azure_endpoint=azure_endpoint_url,
+                    api_key=azure_subscription_key,
+                    api_version=api_version,
+                    max_retries=self.openai_config.get("OPENAI_MAX_RETRIES", 3),
+                    timeout=self.openai_config.get("OPENAI_TIMEOUT", 240.0),
+                )
             else:
                 try:
                     import openai
@@ -760,19 +751,16 @@ class LLM:
                     raise ImportError(
                         "OpenAI is not installed. Please install it using pip install 'vision-parse[openai]'."
                     )
-                try:
-                    self._new_client = partial(
-                        openai.AsyncOpenAI,
-                        api_key=self.api_key,
-                        base_url=self.openai_config.get("OPENAI_BASE_URL", None),
-                        max_retries=self.openai_config.get("OPENAI_MAX_RETRIES", 3),
-                        timeout=self.openai_config.get("OPENAI_TIMEOUT", 240.0),
-                        default_headers=self.openai_config.get(
-                            "OPENAI_DEFAULT_HEADERS", None
-                        ),
-                    )
-                except openai.OpenAIError as e:
-                    raise LLMError(f"Unable to initialize OpenAI client: {str(e)}")
+                self._new_client = partial(
+                    openai.AsyncOpenAI,
+                    api_key=self.api_key,
+                    base_url=self.openai_config.get("OPENAI_BASE_URL", None),
+                    max_retries=self.openai_config.get("OPENAI_MAX_RETRIES", 3),
+                    timeout=self.openai_config.get("OPENAI_TIMEOUT", 240.0),
+                    default_headers=self.openai_config.get(
+                        "OPENAI_DEFAULT_HEADERS", None
+                    ),
+                )
 
         elif self.provider == "gemini":
             try:
@@ -998,12 +986,7 @@ class LLM:
                         for reader in new_readers:
                             self._indra_slots.append((reader, Lock()))
 
-            self._indra_workers = [reader for reader, _ in self._indra_slots]
             return list(self._indra_slots[:count])
-
-    def _get_indra_workers(self, count: int) -> list:
-        """Return up to `count` independent Indra readers."""
-        return [reader for reader, _ in self._get_indra_slots(count)]
 
     def session(self) -> _SessionContext:
         """Reuse one async HTTP client and connection pool across all pages of a PDF."""
@@ -1022,7 +1005,6 @@ class LLM:
             if self._indra_reader is not None and id(self._indra_reader) not in seen:
                 slots_to_close.append((self._indra_reader, self._indra_lock))
             self._indra_reader = None
-            self._indra_workers.clear()
             self._indra_slots.clear()
 
             with self._paddle_lock:
@@ -1471,8 +1453,8 @@ class LLM:
             options["top_p"] = 0.4 if structured else self.top_p
         options.update(self.kwargs)
 
-        async def ask(prompt: str):
-            return await client.chat(
+        try:
+            response = await client.chat(
                 model=self.model_name,
                 format=(
                     _get_image_description().model_json_schema() if structured else None
@@ -1488,8 +1470,6 @@ class LLM:
                 think=False,
                 keep_alive=self.keep_alive,
             )
-
-        def read(response) -> str:
             text = response["message"]["content"]
             if self.ocr_prompt is not None:
                 # DeepSeek-OCR leaves markers such as <|md_start|>, and \( \) round equations
@@ -1497,20 +1477,6 @@ class LLM:
                 text = patterns["ocr_marker"].sub("", text)
                 text = patterns["inline_math"].sub("$", text)
                 text = patterns["block_math"].sub("$$", text)
-            return text
-
-        try:
-            response = await ask(prompt)
-            text = read(response)
-
-            if self.ocr_retry_prompt and (
-                response.get("done_reason") == "length" or not text.strip()
-            ):
-                # DeepSeek-OCR repeats itself up to the limit on some pages, mostly scans,
-                # and answers some pages that it can read with nothing
-                again = await ask(self.ocr_retry_prompt)
-                if again.get("done_reason") != "length":
-                    response, text = again, read(again)
 
             if response.get("done_reason") == "length":
                 self._warn_incomplete("length")
@@ -1699,15 +1665,13 @@ class LLM:
                 text = joined
         return text
 
-    def _indra_from_array(self, image, reader=None, slot=None) -> str:
+    def _indra_from_array(self, image, slot=None) -> str:
         """Read a 2D grayscale numpy array directly with Indra OCR (no PNG/base64 round-trip)."""
         try:
             if slot is not None:
                 slot_reader, slot_lock = slot
                 with slot_lock:
                     return self._run_indra_ocr(slot_reader, image)
-            if reader is not None:
-                return self._run_indra_ocr(reader, image)
             self._ensure_initialized()
             # A reader can't be used by two threads at the same time
             with self._indra_lock:

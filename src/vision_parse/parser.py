@@ -101,8 +101,6 @@ class PDFPageConfig:
 class UnsupportedFileError(Exception):
     """Custom exception for handling unsupported file errors."""
 
-    pass
-
 
 def _warn_about_options(options: dict, provider: str) -> None:
     """Name each extra option that looks like a misplaced or misspelled setting.

@@ -147,10 +147,7 @@ class ImageData:
         import numpy as np
 
         try:
-            grayscale = (
-                image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-            )
-            smooth = cv2.GaussianBlur(grayscale, (5, 5), 0)
+            smooth = cv2.GaussianBlur(image, (5, 5), 0)
             binary = cv2.adaptiveThreshold(
                 smooth,
                 255,
@@ -165,7 +162,7 @@ class ImageData:
 
     @staticmethod
     def _check_region_validity(
-        region, contour, region_dims: tuple[int, int], grayscale_region=None
+        region, contour, region_dims: tuple[int, int], grayscale_region
     ) -> bool:
         import cv2
         import numpy as np
@@ -183,12 +180,7 @@ class ImageData:
             if not (20 < mean_val < 235):
                 return False
 
-            gray = (
-                grayscale_region
-                if grayscale_region is not None
-                else cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
-            )
-            region_variance = cv2.Laplacian(gray, cv2.CV_64F).var()
+            region_variance = cv2.Laplacian(grayscale_region, cv2.CV_64F).var()
             return region_variance < 500
         except Exception as e:
             raise ImageExtractionError(f"Region validity check failed: {str(e)}")

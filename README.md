@@ -30,7 +30,7 @@ Vision Parse converts regular and scanned PDF pages into markdown, keeping text,
 
 - Python 3.14 support.
 - `with VisionParser(...) as parser:` now unloads Ollama and `paddleocr-vl` models on exit.
-- `deepseek-ocr` retries once with its document prompt if a scanned page hits the output limit or a page comes back empty; `glm-ocr` and `deepseek-ocr` keep Ollama's built-in temperature 0.
+- `glm-ocr` and `deepseek-ocr` keep Ollama's built-in temperature 0.
 - Invented picture links and `<img>` tags are stripped from Vision LLM output before real extracted images are appended.
 - `temperature` and `top_p` are omitted for Gemini and for `gpt-6*` models when `reasoning_effort` is not `"none"`, and the default Azure API version is now `2025-04-01-preview`.
 - Docker builds exclude `.env` and `.venv` via `.dockerignore` and install PaddleOCR + Ollama when `MODEL_NAME=paddleocr-vl`.
@@ -307,7 +307,7 @@ Vision Parse strips picture links and `<img>` tags that a vision model invents i
 | `qwen3.5:2b-q4_K_M` | Ollama | Good for equations and headings, weaker on forms and dense tables, 1.9 GB download |
 | `qwen3.5:4b-q4_K_M` | Ollama | More accurate than 2B, slower, 3.3 GB download |
 | `glm-ocr` | Ollama | 0.9B OCR model; reads text and numbers well, sometimes omits heading marks or table headers, and can leave out a page's title, letterhead or date, 2.7 GB download |
-| `deepseek-ocr` / `deepseek-ocr:3b` | Ollama | 3B OCR model; good for text and equations, unreliable on tables and forms, 6.7 GB download. Retries once with its document prompt if a scanned page hits the output limit |
+| `deepseek-ocr` / `deepseek-ocr:3b` | Ollama | 3B OCR model; good for text and equations, unreliable on tables and forms, 6.7 GB download |
 | `paddleocr-vl` | PaddleOCR + Ollama | Strongest local option for research papers with equations and tables; logs a warning if a dense form truncates. Needs `vision-parse[paddle]`, 2 GB download |
 | `gemma4:e4b` | Ollama | Good for plain text, weaker on tables with empty cells, 6.6 to 9.5 GB download |
 

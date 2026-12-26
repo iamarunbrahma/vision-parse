@@ -548,35 +548,17 @@ async def test_warnings_name_the_page(mock_ollama_client, caplog):
 
 
 @pytest.mark.asyncio
-async def test_deepseek_ocr_asks_again_after_running_to_the_limit(
-    mock_ollama_client, caplog
-):
-    """Test that DeepSeek-OCR gets its document prompt when it repeats itself to the limit."""
-    chat = mock_ollama_client.return_value.chat
-    looped = {"message": {"content": "A\nA\nA"}, "done_reason": "length"}
-    chat.side_effect = [looped, {"message": {"content": "<|docname|># Title"}}]
-    llm = make_llm(model_name="deepseek-ocr:3b")
-
-    assert await llm.generate_markdown("", None, 0) == "# Title"
-    prompts = [call.kwargs["messages"][0]["content"] for call in chat.call_args_list]
-    assert prompts == ["Free OCR.", "<|grounding|>Convert the document to markdown."]
-    assert "incomplete" not in caplog.text
-
-    # A second answer that also runs to the limit is no better, so the first one stays
-    chat.side_effect = [looped, {"message": {"content": "B"}, "done_reason": "length"}]
-    assert await llm.generate_markdown("", None, 0) == "A\nA\nA"
-    assert "incomplete" in caplog.text
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("model_name", ["qwen3.5:2b-q4_K_M", "glm-ocr"])
-async def test_cut_answer_is_asked_for_once(mock_ollama_client, model_name):
-    """Test that a model with no other prompt to try gets no second try."""
+@pytest.mark.parametrize(
+    "model_name", ["qwen3.5:2b-q4_K_M", "glm-ocr", "deepseek-ocr:3b"]
+)
+async def test_cut_answer_is_asked_for_once(mock_ollama_client, caplog, model_name):
+    """Test that an answer cut at the limit is kept with a warning, and not asked for again."""
     chat = mock_ollama_client.return_value.chat
     chat.return_value = {"message": {"content": "Half a"}, "done_reason": "length"}
 
     assert await make_llm(model_name=model_name)._ollama("", "") == "Half a"
     chat.assert_called_once()
+    assert "incomplete" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -1100,32 +1082,28 @@ WRAPPED = (
 
 
 @pytest.mark.asyncio
-async def test_deepseek_ocr_asks_again_after_an_empty_answer(mock_ollama_client):
-    """Test that DeepSeek-OCR gets its document prompt when it answers a page with nothing."""
+async def test_template_pieces_round_a_page_are_removed(mock_ollama_client):
+    """Test that an OCR-only model's answer loses the pieces of its chat template."""
     chat = mock_ollama_client.return_value.chat
-    chat.side_effect = [
-        {"message": {"content": NOTHING}},
-        {"message": {"content": WRAPPED}},
-    ]
+    chat.return_value = {"message": {"content": WRAPPED}}
     llm = make_llm(model_name="deepseek-ocr")
 
     assert await llm.generate_markdown("", None, 0) == "Page 12\nThe assistant\nleft."
-    prompts = [call.kwargs["messages"][0]["content"] for call in chat.call_args_list]
-    assert prompts == ["Free OCR.", "<|grounding|>Convert the document to markdown."]
+    chat.assert_called_once()
 
 
 @pytest.mark.asyncio
 async def test_deepseek_ocr_page_with_no_answer_logs_a_warning(
     mock_ollama_client, caplog
 ):
-    """Test that a page left empty by both prompts is reported, as it may hold text."""
+    """Test that a page that comes back empty is reported, as it may hold text, and not asked for again."""
     chat = mock_ollama_client.return_value.chat
     chat.return_value = {"message": {"content": NOTHING}}
 
     assert (
         await make_llm(model_name="deepseek-ocr").generate_markdown("", None, 0) == ""
     )
-    assert chat.call_count == 2
+    assert chat.call_count == 1
     assert "deepseek-ocr gave no text" in caplog.text
 
 
