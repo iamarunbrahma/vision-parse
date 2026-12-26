@@ -249,10 +249,6 @@ def _resolve_indra_model_dir(indra_ocr, variant: str, kwargs: dict) -> str | Non
     """Locate a cached Indra model snapshot without importing huggingface_hub."""
     if "path" in kwargs or os.environ.get("INDRA_OCR_MODEL_DIR"):
         return None
-    # Skip cache resolution when indra_ocr is mocked in tests
-    if not isinstance(getattr(indra_ocr, "__file__", None), str):
-        return None
-
     try:
         from pathlib import Path
         from indra_ocr import models as indra_models
@@ -915,20 +911,6 @@ class LLM:
         """Return up to `count` `(reader, lock)` pairs so shared parsers stay thread-safe."""
         count = self._cap_indra_workers(count)
         if count <= 1:
-            self._ensure_initialized()
-            if not self._indra_slots and self._indra_reader is not None:
-                self._indra_slots = [(self._indra_reader, self._indra_lock)]
-            return list(self._indra_slots[:1])
-
-        try:
-            import indra_ocr
-        except ImportError:
-            raise ImportError(
-                "Indra OCR is not installed. Please install it using pip install indra-ocr (needs Python 3.10 to 3.14, or up to 3.13 on Intel Macs), or choose another `model_name`."
-            )
-
-        # In mocked tests, keep a single reader so call assertions stay exact
-        if not isinstance(getattr(indra_ocr, "__file__", None), str):
             self._ensure_initialized()
             if not self._indra_slots and self._indra_reader is not None:
                 self._indra_slots = [(self._indra_reader, self._indra_lock)]
