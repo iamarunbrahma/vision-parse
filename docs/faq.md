@@ -42,7 +42,7 @@ Google Gemini models (`gemini-3.5-flash-lite`, `gemini-3.6-flash`) also ignore `
 
 `convert_pdf()` raises `VisionParserError`. All pages converted before the failed page are stored on the exception in `err.converted_pages`, so you do not lose earlier work. With `enable_concurrency=True`, pages after the failed one may have finished too: `err.finished_pages` holds every finished page by page number.
 
-To convert the rest of the PDF instead, pass `skip_failed_pages=True`. The failed page comes back as an empty string, and `parser.failed_pages` gives the reason for each. This is meant for the odd bad page: if the provider is down, every remaining page is tried and fails in turn, and `VisionParserError` is raised only when no page could be converted.
+To convert the rest of the PDF instead, pass `skip_failed_pages=True`. The failed page comes back as an empty string, and the returned list gives the reason for each in `pages.failed_pages`. This is meant for the odd bad page: if the provider is down, every remaining page is tried and fails in turn, and `VisionParserError` is raised only when no page could be converted.
 
 ## Can I call `convert_pdf()` from async code?
 

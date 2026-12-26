@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
@@ -297,6 +298,90 @@ def test_failed_page_is_skipped_when_asked(four_pages, enable_concurrency, caplo
     parser.llm.generate_markdown = every_page_works
     parser.convert_pdf(four_pages)
     assert parser.failed_pages == {}
+
+
+@pytest.mark.parametrize("enable_concurrency", [True, False])
+def test_failed_pages_come_with_the_pages(four_pages, enable_concurrency):
+    """Test that the returned list, still a list of text, carries the reasons of its own call."""
+    parser = VisionParser(
+        model_name=QWEN,
+        enable_concurrency=enable_concurrency,
+        num_workers=4,
+        skip_failed_pages=True,
+    )
+
+    async def fail_on_page_3(base64_encoded, page_image, page_number, boxes):
+        if page_number == 2:
+            raise ValueError("no answer")
+        return f"Page {page_number + 1}"
+
+    parser.llm.generate_markdown = fail_on_page_3
+    pages = parser.convert_pdf(four_pages)
+    assert isinstance(pages, list)
+    assert pages == ["Page 1", "Page 2", "", "Page 4"]
+    assert pages.failed_pages == {3: "Failed to convert page 3: no answer"}
+
+    async def every_page_works(base64_encoded, page_image, page_number, boxes):
+        return f"Page {page_number + 1}"
+
+    parser.llm.generate_markdown = every_page_works
+    assert parser.convert_pdf(four_pages).failed_pages == {}
+    # The next call leaves the reasons of the first one as they were
+    assert pages.failed_pages == {3: "Failed to convert page 3: no answer"}
+
+
+def test_two_callers_of_one_parser_get_their_own_failed_pages(four_pages):
+    """Test that a parser shared by two threads gives each call the reasons of its own pages."""
+    parser = VisionParser(model_name=QWEN, skip_failed_pages=True)
+    first_is_done = threading.Event()
+
+    async def page_2_of_the_first_caller_fails(
+        base64_encoded, page_image, page_number, boxes
+    ):
+        first = threading.current_thread().name == "first"
+        if first and page_number == 1:
+            raise ValueError("no answer")
+        if not first and page_number == 3:
+            # The second caller is still at work when the first one has its pages
+            first_is_done.wait(10)
+        return f"Page {page_number + 1}"
+
+    parser.llm.generate_markdown = page_2_of_the_first_caller_fails
+    pages = {}
+
+    def convert(name):
+        pages[name] = parser.convert_pdf(four_pages)
+        first_is_done.set()
+
+    callers = [
+        threading.Thread(target=convert, name=name, args=(name,))
+        for name in ("first", "second")
+    ]
+    for caller in callers:
+        caller.start()
+    for caller in callers:
+        caller.join()
+
+    assert pages["first"] == ["Page 1", "", "Page 3", "Page 4"]
+    assert pages["first"].failed_pages == {2: "Failed to convert page 2: no answer"}
+    assert pages["second"].failed_pages == {}
+
+
+@pytest.mark.parametrize(
+    "skip_failed_pages, failed", [(True, [1, 2, 3, 4]), (False, [1])]
+)
+def test_error_carries_the_failed_pages(four_pages, skip_failed_pages, failed):
+    """Test that the reasons are on the error too, when no page of the call worked."""
+    parser = VisionParser(model_name=QWEN, skip_failed_pages=skip_failed_pages)
+
+    async def fail(base64_encoded, page_image, page_number, boxes):
+        raise ValueError("wrong key")
+
+    parser.llm.generate_markdown = fail
+    with pytest.raises(VisionParserError) as exc_info:
+        parser.convert_pdf(four_pages)
+    assert sorted(exc_info.value.failed_pages) == failed
+    assert exc_info.value.failed_pages[1] == "Failed to convert page 1: wrong key"
 
 
 @pytest.mark.parametrize("enable_concurrency", [True, False])

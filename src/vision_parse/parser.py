@@ -153,6 +153,18 @@ class VisionParserError(Exception):
         # Markdown of every page that was finished, by page number (from 1). With
         # `enable_concurrency`, this can hold pages after the one that failed
         self.finished_pages: dict[int, str] = {}
+        # Why each page that failed in this call failed, by page number (from 1)
+        self.failed_pages: dict[int, str] = {}
+
+
+class ConvertedPages(list):
+    """The markdown of each page, with the reasons for the pages that failed."""
+
+    def __init__(self, pages, failed_pages: dict[int, str]):
+        super().__init__(pages)
+        # Why each page that failed in this call failed, by page number (from 1).
+        # It is kept here as one parser can serve several callers at once
+        self.failed_pages = failed_pages
 
 
 class VisionParser:
@@ -188,7 +200,8 @@ class VisionParser:
         )
         self.enable_concurrency = enable_concurrency
         self.skip_failed_pages = skip_failed_pages
-        # Why each failed page of the latest `convert_pdf` failed, by page number (from 1)
+        # The `failed_pages` of the latest `convert_pdf` call. With several callers at
+        # once it is the one that ended last, so each reads it from its own result
         self.failed_pages: dict[int, str] = {}
 
         if enable_concurrency and self.num_workers < 1:
@@ -478,9 +491,10 @@ class VisionParser:
 
     def _pages_or_error(
         self, results: list[str | None], errors: dict[int, BaseException]
-    ) -> list[str]:
+    ) -> ConvertedPages:
         """Return the pages of a run, or raise the error of the first page that failed."""
-        self.failed_pages = {n + 1: str(errors[n]) for n in sorted(errors)}
+        failed_pages = {n + 1: str(errors[n]) for n in sorted(errors)}
+        self.failed_pages = failed_pages
         # Skipping is for the odd bad page: when no page worked, the error is the answer
         if errors and (not self.skip_failed_pages or len(errors) == len(results)):
             first_failed = min(errors)
@@ -492,6 +506,7 @@ class VisionParser:
                 err.finished_pages = {
                     i + 1: page for i, page in enumerate(results) if page is not None
                 }
+                err.failed_pages = failed_pages
             raise err
 
         for n in sorted(errors):
@@ -501,11 +516,14 @@ class VisionParser:
                 n + 1,
                 type(errors[n].__cause__ or errors[n]).__name__,
             )
-        return [
-            "" if i in errors else page
-            for i, page in enumerate(results)
-            if i in errors or page is not None
-        ]
+        return ConvertedPages(
+            (
+                "" if i in errors else page
+                for i, page in enumerate(results)
+                if i in errors or page is not None
+            ),
+            failed_pages,
+        )
 
     def _convert_document_local(
         self, pdf_path: str, stop: Event, picture_prefix: str
@@ -874,7 +892,7 @@ class VisionParser:
             with _PDFIUM_LOCK:
                 pdf_document.close()
 
-    def convert_pdf(self, pdf_path, image_dir=None) -> list[str]:
+    def convert_pdf(self, pdf_path, image_dir=None) -> ConvertedPages:
         """Convert all pages in the given PDF file to markdown text.
 
         With `image_mode="url"`, `image_dir` is the folder the pictures are saved in
