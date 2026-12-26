@@ -38,7 +38,7 @@ Vision Parse converts regular and scanned PDF pages into markdown, keeping text,
 - `image_mode="url"` picture files now start with the PDF's file name (`<pdf name>_image_<page>_<number>.png`), so two PDFs converted in one folder keep their own pictures.
 - Conversions work in apps that have no stderr, and requests that can't succeed (a wrong key, a refusal) are sent once instead of three times.
 - A failing OpenAI or Azure request is sent again only by the OpenAI SDK (`OPENAI_MAX_RETRIES`, default 3), so a page is sent 4 times at most and no longer 12. Azure now takes `OPENAI_MAX_RETRIES` and `OPENAI_TIMEOUT` too.
-- `skip_failed_pages=True` leaves a page that fails as an empty string and converts the rest, with the reasons in `parser.failed_pages`. Without it, `error.finished_pages` holds every page that finished, including pages after the failed one when `enable_concurrency=True`.
+- `skip_failed_pages=True` leaves a page that fails as an empty string and converts the rest, with the reasons in the `failed_pages` of the returned list (`pages.failed_pages`). Without it, `error.finished_pages` holds every page that finished, including pages after the failed one when `enable_concurrency=True`.
 - When Ollama is not running, the error says so. It used to say that the model is not supported, or that it could not be downloaded.
 - `convert_pdf(pdf_path, image_dir="...")` saves the picture files of `image_mode="url"` in that folder instead of the working directory, so PDFs with the same file name can keep their own pictures.
 - An option that looks misspelled or misplaced, such as `enable_concurency=True` or `image_format="jpeg"` given to `VisionParser`, logs a warning with the likely fix when the parser is created. It used to fail only when a page was converted, and an Ollama model dropped it without a word.
@@ -238,7 +238,7 @@ with VisionParser(
     pages = parser.convert_pdf("input_document.pdf")
 ```
 
-If a page fails, `convert_pdf` raises `VisionParserError`. Any pages converted before the failure are available in `error.converted_pages`, and every page that finished, by page number, in `error.finished_pages`. Pass `skip_failed_pages=True` to leave a failed page as an empty string and convert the rest; `parser.failed_pages` then gives the reason for each.
+If a page fails, `convert_pdf` raises `VisionParserError`. Any pages converted before the failure are available in `error.converted_pages`, and every page that finished, by page number, in `error.finished_pages`. Pass `skip_failed_pages=True` to leave a failed page as an empty string and convert the rest; the returned list then gives the reason for each in `pages.failed_pages`.
 
 With `image_mode="url"`, the picture files go to the working directory. Pass `image_dir` to choose another folder, for example one per PDF:
 
@@ -334,7 +334,7 @@ See [Supported Models](https://vision-parse.arunbrahma.com/models) for Python ve
 | `detailed_extraction` | Two-pass extraction that inspects page layout before writing markdown (ignored by OCR-only models) | `bool` |
 | `enable_concurrency` | Process multiple pages in parallel (automatically bounded by available RAM for local models) | `bool` |
 | `num_workers` | Maximum pages processed at once when `enable_concurrency=True` (auto-detected from CPU/GPU and RAM when `None`) | `int` |
-| `skip_failed_pages` | Leave a page that fails as an empty string and convert the rest, instead of raising `VisionParserError` (defaults to `False`; the reasons are in `parser.failed_pages`) | `bool` |
+| `skip_failed_pages` | Leave a page that fails as an empty string and convert the rest, instead of raising `VisionParserError` (defaults to `False`; the reasons are in `pages.failed_pages`, on the list that `convert_pdf` returns) | `bool` |
 | `**kwargs` | Provider-specific options forwarded to `indra_ocr.load`, `PaddleOCRVL`, Ollama `options`, OpenAI chat completions, Gemini `GenerateContentConfig`, or the Mistral OCR payload. A name that looks like a misspelled or misplaced Vision Parse option logs a warning | `Any` |
 
 See [Model Configuration](https://vision-parse.arunbrahma.com/model_config) for provider options and [API Reference](https://vision-parse.arunbrahma.com/api-reference) for full signatures and exceptions.
