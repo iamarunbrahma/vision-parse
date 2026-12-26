@@ -509,7 +509,8 @@ def get_default_num_workers() -> int:
                 pass
 
     if workers is None:
-        workers = max(2, (os.cpu_count() or 1) // 2)
+        # A server with many cores would send far more pages at once than a provider takes
+        workers = min(8, max(2, (os.cpu_count() or 1) // 2))
 
     avail = get_available_memory_bytes()
     if avail is not None:

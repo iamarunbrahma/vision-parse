@@ -140,6 +140,24 @@ def _is_final(error: BaseException) -> bool:
     )
 
 
+def _no_answer(error: BaseException) -> bool:
+    """Tell whether the provider gave no answer: it failed, was busy, took too long or was not reached."""
+    import asyncio
+
+    cause = error.__context__
+    status = getattr(cause, "status_code", None) or getattr(cause, "code", None)
+    if isinstance(status, int):
+        return status >= 500 or status in (408, 409, 429)
+    # An HTTP library wraps the time limit or the failed connection that it met
+    for _ in range(8):
+        if cause is None:
+            break
+        if isinstance(cause, (OSError, TimeoutError, asyncio.TimeoutError)):
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
+
+
 def _asked_wait(error: BaseException) -> float | None:
     """Give the seconds a provider asked to wait before the next try, if it named up to a minute."""
     cause = error.__context__
@@ -1285,7 +1303,10 @@ class LLM:
                         custom_prompt=self.custom_prompt,
                     )
 
-            except Exception:
+            except Exception as error:
+                if _no_answer(error):
+                    # It was sent again already, and the simple request would end the same way
+                    raise
                 _get_logger().warning(
                     "Detailed extraction failed on page %d. Falling back to simple extraction.",
                     page_number + 1,
