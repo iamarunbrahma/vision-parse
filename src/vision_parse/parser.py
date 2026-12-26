@@ -453,8 +453,13 @@ class VisionParser:
                 }
             raise err
 
-        for page_number, reason in self.failed_pages.items():
-            _get_logger().warning("Page %d is left empty. %s", page_number, reason)
+        for n in sorted(errors):
+            # The reason can be text from a provider or a model, so it stays out of the log
+            _get_logger().warning(
+                "Page %d failed (%s) and is left empty. The reason is in `failed_pages`.",
+                n + 1,
+                type(errors[n].__cause__ or errors[n]).__name__,
+            )
         return [
             "" if i in errors else page
             for i, page in enumerate(results)

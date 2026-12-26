@@ -286,7 +286,9 @@ def test_failed_page_is_skipped_when_asked(four_pages, enable_concurrency, caplo
     parser.llm.generate_markdown = fail_on_page_3
     assert parser.convert_pdf(four_pages) == ["Page 1", "Page 2", "", "Page 4"]
     assert parser.failed_pages == {3: "Failed to convert page 3: no answer"}
-    assert "Page 3 is left empty. Failed to convert page 3: no answer" in caplog.text
+    # The reason can be text from a provider or a model, so the log leaves it out
+    assert "Page 3 failed (ValueError) and is left empty." in caplog.text
+    assert "no answer" not in caplog.text
 
     async def every_page_works(base64_encoded, page_image, page_number, boxes):
         return f"Page {page_number + 1}"
