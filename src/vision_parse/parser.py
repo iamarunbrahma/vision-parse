@@ -7,6 +7,7 @@ from threading import Event, Lock
 
 from .llm import LLM
 from .utils import (
+    PAGE_NAME,
     PICTURE_PREFIX,
     PRINTED_TEXT,
     get_available_memory_bytes,
@@ -20,6 +21,9 @@ _LOGGER = None
 MAX_PAGE_PIXELS = 100_000_000
 # PDFium leaves out text that is more than about 32,000 pixels from the top
 MAX_PAGE_SIDE = 30_000
+# A page of text is a few MB as PNG. A scan or photo can be 40 MB, which is slow to send
+# and more than Gemini takes in one request (20 MB), so such a page is sent as JPEG
+MAX_PNG_BYTES = 8 * 1024 * 1024
 
 # PDFium crashes the whole process when two threads use it at the same time
 _PDFIUM_LOCK = Lock()
@@ -168,7 +172,6 @@ class VisionParser:
             image_mode=image_mode,
             detailed_extraction=detailed_extraction,
             custom_prompt=custom_prompt,
-            image_format=self.page_config.image_format,
             **kwargs,
         )
         if page_config is None and self.llm.provider in ("indra", "paddle"):
@@ -323,13 +326,18 @@ class VisionParser:
 
         buffer = io.BytesIO()
         try:
-            if self.page_config.image_format == "jpeg":
+            image_format = self.page_config.image_format
+            if image_format == "png":
+                pil_image.save(buffer, format="PNG", compress_level=1)
+                if buffer.tell() > MAX_PNG_BYTES:
+                    buffer.seek(0)
+                    buffer.truncate()
+                    image_format = "jpeg"
+            if image_format == "jpeg":
                 mode = getattr(pil_image, "mode", "RGB")
                 if isinstance(mode, str) and mode != "RGB":
                     pil_image = pil_image.convert("RGB")
                 pil_image.save(buffer, format="JPEG", quality=92)
-            else:
-                pil_image.save(buffer, format="PNG", compress_level=1)
             return base64.b64encode(buffer.getbuffer()).decode("ascii")
         finally:
             buffer.close()
@@ -460,6 +468,7 @@ class VisionParser:
                         if stop.is_set():
                             break
                         try:
+                            PAGE_NAME.set(f"page {page_number + 1}")
                             model_img, page_image, picture_boxes = (
                                 self._render_page_for_local(
                                     pdf_document, page_number, stop

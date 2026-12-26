@@ -14,6 +14,8 @@ _LOGGER = None
 PICTURE_PREFIX: ContextVar[str] = ContextVar("vision_parse_picture_prefix", default="")
 # The text of the page being read, when the page itself prints a picture link
 PRINTED_TEXT: ContextVar[str] = ContextVar("vision_parse_printed_text", default="")
+# The page being read, as a warning names it
+PAGE_NAME: ContextVar[str] = ContextVar("vision_parse_page_name", default="this page")
 
 
 def _get_logger():

@@ -35,7 +35,7 @@ How concurrency works per provider:
 
 ## Faster image encoding with JPEG
 
-API and Ollama providers encode pages as lossless PNG (`compress_level=1`) by default. Pass `PDFPageConfig(image_format="jpeg")` to encode pages faster and shrink upload size when slight lossy compression is acceptable:
+API and Ollama providers encode pages as lossless PNG (`compress_level=1`) by default. Pass `PDFPageConfig(image_format="jpeg")` to encode pages faster and shrink upload size when slight lossy compression is acceptable. A page over 8 MB as PNG, such as a noisy scan or a full-page photo, is sent as JPEG in any case, which keeps it under the 20 MB that Gemini takes in one request:
 
 ```python
 from vision_parse import PDFPageConfig, VisionParser

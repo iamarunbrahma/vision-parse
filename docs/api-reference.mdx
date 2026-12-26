@@ -96,7 +96,7 @@ class PDFPageConfig:
 |:---|:---|:---|
 | `dpi` | `400` | Render resolution (must be `>= 1`). Oversized pages are scaled down to fit 100,000,000 pixels (lower under 2 GB RAM) and 30,000 pixels per side |
 | `include_annotations` | `True` | Draws PDF annotations and filled form fields into the rendered image |
-| `image_format` | `"png"` | Image encoding for API and Ollama models: `"png"` (lossless, `compress_level=1`) or `"jpeg"` (`quality=92`, faster and smaller) |
+| `image_format` | `"png"` | Image encoding for API and Ollama models: `"png"` (lossless, `compress_level=1`) or `"jpeg"` (`quality=92`, faster and smaller). With `"png"`, a page over 8 MB, such as a noisy scan or a full-page photo, is still sent as JPEG |
 
 Includes `model_dump() -> dict` returning `{"dpi": ..., "include_annotations": ..., "image_format": ...}`.
 

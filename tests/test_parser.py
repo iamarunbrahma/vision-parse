@@ -517,6 +517,47 @@ def test_jpeg_image_format_config_and_encoding(tmp_path):
     assert formats == ["JPEG"]
 
 
+def test_page_too_large_as_png_is_sent_as_jpeg(tmp_path, monkeypatch):
+    """Test that a scan or photo, which is many times larger as PNG, is sent as JPEG."""
+    monkeypatch.setattr("vision_parse.parser.MAX_PNG_BYTES", 20_000)
+    noise = np.random.default_rng(0).integers(0, 255, (200, 200, 3), dtype=np.uint8)
+    pdf = pdfium.PdfDocument.new()
+    for picture in (Image.fromarray(noise), Image.new("RGB", (8, 8))):
+        page = pdf.new_page(200, 200)
+        image = pdfium.PdfImage.new(pdf)
+        image.set_bitmap(pdfium.PdfBitmap.from_pil(picture))
+        image.set_matrix(pdfium.PdfMatrix().scale(180, 180).translate(10, 10))
+        page.insert_obj(image)
+        page.gen_content()
+    pdf.save(tmp_path / "scan_then_text.pdf")
+
+    formats = []
+
+    async def record_format(base64_encoded, *args):
+        img = Image.open(io.BytesIO(base64.b64decode(base64_encoded)))
+        formats.append((img.format, img.size))
+        return "ok"
+
+    parser = VisionParser(page_config=PDFPageConfig(dpi=72), model_name=QWEN)
+    parser.llm.generate_markdown = record_format
+    assert parser.convert_pdf(tmp_path / "scan_then_text.pdf") == ["ok", "ok"]
+    assert formats == [("JPEG", (200, 200)), ("PNG", (200, 200))]
+
+
+def test_paddle_warning_names_the_page(four_pages, monkeypatch, caplog):
+    """Test that a warning from a reader that runs in this process says which page it is about."""
+    monkeypatch.setitem(sys.modules, "paddleocr", MagicMock())
+    parser = VisionParser(model_name="paddleocr-vl")
+
+    def read(image):
+        parser.llm._warn_incomplete("a table or form was too dense")
+        return "text"
+
+    monkeypatch.setattr(parser.llm, "_paddle_from_array", read)
+    assert parser.convert_pdf(four_pages) == ["text"] * 4
+    assert [f"the end of page {n} " in caplog.text for n in (1, 2, 3, 4)] == [True] * 4
+
+
 @pytest.mark.parametrize("enable_concurrency", [False, True])
 def test_indra_direct_sync_path_and_context_manager(
     four_pages, monkeypatch, enable_concurrency
