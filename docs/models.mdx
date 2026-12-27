@@ -7,21 +7,21 @@ Vision Parse supports local CPU OCR models, local Ollama models, PaddleOCR-VL, a
 
 ## Model comparison
 
-| Model Name | Provider | Download Size | Best For | Limitations |
-|:---|:---|:---|:---|:---|
-| `indra-tiny` | Indra OCR | 1 MB | Default. Fast CPU parsing of printed Latin text and tables | No equations, handwriting, or non-Latin scripts |
-| `indra-ocr` | Indra OCR | 114 MB | Handwriting and 80+ languages offline on CPU | Misses many longer equations; separate license below |
-| `gpt-6-luna` | OpenAI | Cloud | Lower-cost OpenAI vision model for mixed layouts | Requires OpenAI API key |
-| `gpt-6.1-terra` | OpenAI | Cloud | Complex layouts, dense tables, and math | Higher API cost than `gpt-6-luna` |
-| `gemini-3.5-flash-lite` | Google | Cloud | Lower-cost Gemini vision model | Requires Gemini API key |
-| `gemini-3.6-flash` | Google | Cloud | Complex layouts, dense tables, and math | Higher API cost than `gemini-3.5-flash-lite` |
-| `mistral-ocr-latest` | Mistral | Cloud | Dedicated document OCR priced per page | OCR-only; ignores `custom_prompt` and `detailed_extraction` |
-| `qwen3.5:2b-q4_K_M` | Ollama | 1.9 GB | Local equations, headings, and prose on modest hardware | Weaker on dense tables and forms |
-| `qwen3.5:4b-q4_K_M` | Ollama | 3.3 GB | Higher accuracy than 2B while staying local | Slower than 2B |
-| `glm-ocr` | Ollama | 2.7 GB | Local 0.9B OCR model for text and numbers | Sometimes drops heading marks or table headers, and can leave out a page's title, letterhead or date |
-| `deepseek-ocr` / `deepseek-ocr:3b` | Ollama | 6.7 GB | Local 3B OCR model for text and equations | Unreliable on dense tables and forms |
-| `paddleocr-vl` | PaddleOCR + Ollama | 2 GB | Strongest local option for research papers with equations and tables | Needs `vision-parse[paddle]`; warns if dense forms truncate |
-| `gemma4:e4b` | Ollama | 6.6 to 9.5 GB | Local plain text documents | Weaker on tables with empty cells |
+| Model | Provider | Notes |
+|:---|:---|:---|
+| `indra-tiny` | Indra OCR | Default. Fastest, runs on CPU (1 MB download). Printed Latin text and tables; no equations, handwriting, or non-Latin scripts |
+| `indra-ocr` | Indra OCR | Handwriting and 80+ languages offline on CPU (114 MB download). Misses many longer equations; see license note below |
+| `gpt-6-luna` | OpenAI | Lower-cost OpenAI vision model for mixed layouts (requires OpenAI API key) |
+| `gpt-6.1-terra` | OpenAI | Complex layouts, dense tables, and math (higher API cost than `gpt-6-luna`) |
+| `gemini-3.5-flash-lite` | Google | Lower-cost Gemini vision model (requires Gemini API key) |
+| `gemini-3.6-flash` | Google | Complex layouts, dense tables, and math (higher API cost than `gemini-3.5-flash-lite`) |
+| `mistral-ocr-latest` | Mistral | Dedicated document OCR priced per page; OCR-only (ignores `custom_prompt` and `detailed_extraction`) |
+| `qwen3.5:2b-q4_K_M` | Ollama | Local equations, headings, and prose on modest hardware (1.9 GB download); weaker on dense tables and forms |
+| `qwen3.5:4b-q4_K_M` | Ollama | Higher accuracy than 2B while staying local (3.3 GB download); slower than 2B |
+| `glm-ocr` | Ollama | 0.9B local OCR model for text and numbers (2.7 GB download); sometimes drops heading marks, table headers, titles, or dates |
+| `deepseek-ocr` / `deepseek-ocr:3b` | Ollama | 3B local OCR model for text and equations (6.7 GB download); unreliable on dense tables and forms |
+| `paddleocr-vl` | PaddleOCR + Ollama | Strongest local option for research papers with equations and tables (2 GB download); needs `vision-parse[paddle]`, warns if dense forms truncate |
+| `gemma4:e4b` | Ollama | Local plain text documents (6.6 to 9.5 GB download); weaker on tables with empty cells |
 
 Legacy `gpt-4o` and `gpt-4o-mini` remain in `SUPPORTED_MODELS` (OpenAI switches them off on 14 January 2027; Azure OpenAI keeps them longer).
 
@@ -49,7 +49,7 @@ with VisionParser(model_name="indra-tiny", furniture=False) as parser:
 
 ### `paddleocr-vl`
 
-`paddleocr-vl` pairs PaddleOCR's local ONNX layout/table detector with a 2 GB vision-language model served by Ollama. It requires `pip install 'vision-parse[paddle]'` (Python 3.9 to 3.13) and Ollama running. On first use, Vision Parse pulls `hf.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF` and creates the local `paddleocr-vl` model with `num_ctx=8192`. Pages render at 200 DPI by default and convert one at a time because `PaddleOCRVL` is not thread-safe. Pass `PaddleOCRVL` keyword arguments to `VisionParser`:
+`paddleocr-vl` pairs PaddleOCR's local ONNX layout/table detector with a 2 GB vision-language model served by Ollama. It requires `pip install 'vision-parse[paddle]'` and Ollama running. On first use, Vision Parse pulls `hf.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF` and creates the local `paddleocr-vl` model with `num_ctx=8192`. Pages render at 200 DPI by default and convert one at a time because `PaddleOCRVL` is not thread-safe. Pass `PaddleOCRVL` keyword arguments to `VisionParser`:
 
 ```python
 from vision_parse import VisionParser

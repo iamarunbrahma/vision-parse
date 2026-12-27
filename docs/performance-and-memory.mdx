@@ -9,12 +9,12 @@ Vision Parse defers heavy imports until the first conversion, caps concurrency t
 
 - `import vision_parse` uses PEP 562 lazy exports and avoids importing `pypdfium2`, `cv2`, `numpy`, `httpx`, `pydantic`, `jinja2`, `PIL`, or provider SDKs until needed.
 - `VisionParser(...)` validates your configuration and checks that the required provider package is installed without loading ONNX models, pulling Ollama weights, or opening HTTP connections for built-in models (custom model names not in `SUPPORTED_MODELS` query the Ollama server once to check vision support).
-- SDK imports and model loading run once on the first `convert_pdf()` (or `generate_markdown()`) call.
+- SDK imports and model loading run once on the first `convert_pdf()` call.
 - For `indra-tiny` and `indra-ocr`, Vision Parse reads cached Hugging Face snapshots from disk so repeated runs skip importing `huggingface_hub`.
 
 ## Parallel conversion
 
-Enable multi-page parallelism with `enable_concurrency=True` and an optional `num_workers`:
+Enable multi-page parallelism with `enable_concurrency=True` and an optional `num_workers` (when omitted, Vision Parse picks a count from your CPU/GPU and RAM, capped at 8):
 
 ```python
 from vision_parse import VisionParser

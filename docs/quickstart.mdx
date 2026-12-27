@@ -13,21 +13,21 @@ description: "Install Vision Parse and convert a PDF to markdown."
 ## Install
 
 <CodeGroup>
-```bash Core (Indra OCR, Ollama, Mistral)
+```bash Core
 pip install vision-parse
 ```
 
-```bash OpenAI and Gemini extras
+```bash OpenAI and Gemini
 pip install 'vision-parse[all]'
 ```
 
-```bash Single cloud provider
+```bash Single provider
 pip install 'vision-parse[openai]'
 # or
 pip install 'vision-parse[gemini]'
 ```
 
-```bash PaddleOCR-VL (Python 3.9 to 3.13)
+```bash PaddleOCR-VL
 pip install 'vision-parse[paddle]'
 ```
 </CodeGroup>
@@ -124,7 +124,7 @@ A picture is saved no finer than it is stored in the PDF (150 dpi at least), so 
 
 ## Handle partial failures
 
-If one page fails, `convert_pdf()` raises `VisionParserError` and preserves every page converted before the failure in `err.converted_pages`:
+If one page fails, `convert_pdf()` raises `VisionParserError`. Pages converted before the failure stay in `err.converted_pages`, every finished page (including later pages when `enable_concurrency=True`) is in `err.finished_pages`, and the reasons for failed pages are in `err.failed_pages`:
 
 ```python
 from vision_parse import VisionParser, VisionParserError

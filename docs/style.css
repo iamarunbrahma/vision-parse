@@ -1,0 +1,77 @@
+/* Style previous/next pagination links as rectangular cards */
+#pagination,
+[data-layout-item="pagination"] {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 1rem !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+
+#pagination a[data-component-part="pagination-prev"],
+#pagination a[data-component-part="pagination-next"],
+[data-layout-item="pagination"] a[rel="prev"],
+[data-layout-item="pagination"] a[rel="next"] {
+  display: flex !important;
+  align-items: center !important;
+  width: 100% !important;
+  margin-left: 0 !important;
+  padding: 0.9rem 1.125rem !important;
+  border-radius: 0.75rem !important;
+  border: 1px solid #d4d4d8 !important;
+  background-color: #ffffff !important;
+  transition: border-color 150ms ease, background-color 150ms ease !important;
+}
+
+#pagination a[data-component-part="pagination-prev"],
+[data-layout-item="pagination"] a[rel="prev"] {
+  grid-column: 1 !important;
+  justify-content: flex-start !important;
+}
+
+#pagination a[data-component-part="pagination-next"],
+[data-layout-item="pagination"] a[rel="next"] {
+  grid-column: 2 !important;
+  justify-content: flex-end !important;
+}
+
+#pagination a[data-component-part="pagination-prev"]:hover,
+#pagination a[data-component-part="pagination-next"]:hover,
+[data-layout-item="pagination"] a[rel="prev"]:hover,
+[data-layout-item="pagination"] a[rel="next"]:hover {
+  border-color: #4F46E5 !important;
+  background-color: rgba(79, 70, 229, 0.04) !important;
+}
+
+.dark #pagination a[data-component-part="pagination-prev"],
+.dark #pagination a[data-component-part="pagination-next"],
+.dark [data-layout-item="pagination"] a[rel="prev"],
+.dark [data-layout-item="pagination"] a[rel="next"] {
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  background-color: rgba(255, 255, 255, 0.02) !important;
+}
+
+.dark #pagination a[data-component-part="pagination-prev"]:hover,
+.dark #pagination a[data-component-part="pagination-next"]:hover,
+.dark [data-layout-item="pagination"] a[rel="prev"]:hover,
+.dark [data-layout-item="pagination"] a[rel="next"]:hover {
+  border-color: #818CF8 !important;
+  background-color: rgba(129, 140, 248, 0.06) !important;
+}
+
+@media (max-width: 640px) {
+  #pagination,
+  [data-layout-item="pagination"] {
+    grid-template-columns: 1fr !important;
+  }
+
+  #pagination a[data-component-part="pagination-next"],
+  [data-layout-item="pagination"] a[rel="next"] {
+    grid-column: 1 !important;
+  }
+}
+
+/* Keep key and parameter names on one line in the first column of tables */
+#content-area table td:first-child code {
+  white-space: nowrap;
+}
