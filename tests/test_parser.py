@@ -609,10 +609,7 @@ async def test_parser_with_base64_image_mode(mock_tqdm, mock_async_client, pdf_p
         mock_doc = MagicMock()
         mock_page = MagicMock()
         mock_bitmap = MagicMock()
-        mock_bitmap.to_numpy.return_value = b"\x00" * (
-            200 * 200 * 3
-        )  # Create correct size buffer
-        mock_bitmap.to_pil.return_value = MagicMock()
+        mock_bitmap.to_numpy.return_value = np.zeros((200, 200, 3), np.uint8)
         mock_bitmap.close = MagicMock()
         mock_page.render.return_value = mock_bitmap
         mock_page.get_rotation.return_value = 0
@@ -680,10 +677,7 @@ async def test_parser_with_concurrent_processing(
         mock_doc = MagicMock()
         mock_page = MagicMock()
         mock_bitmap = MagicMock()
-        mock_bitmap.to_numpy.return_value = b"\x00" * (
-            200 * 200 * 3
-        )  # Create correct size buffer
-        mock_bitmap.to_pil.return_value = MagicMock()
+        mock_bitmap.to_numpy.return_value = np.zeros((200, 200, 3), np.uint8)
         mock_bitmap.close = MagicMock()
         mock_page.render.return_value = mock_bitmap
         mock_page.get_rotation.return_value = 0
@@ -1068,10 +1062,7 @@ def test_shared_parallel_indra_parser_never_races_same_reader(four_pages, monkey
                 with self._guard:
                     self._busy = False
 
-    fake_indra = SimpleNamespace(
-        __file__="/fake/indra_ocr/__init__.py",
-        load=lambda **kwargs: NonThreadSafeReader(),
-    )
+    fake_indra = SimpleNamespace(load=lambda **kwargs: NonThreadSafeReader())
     monkeypatch.setitem(sys.modules, "indra_ocr", fake_indra)
     monkeypatch.setattr("vision_parse.llm._resolve_indra_model_dir", lambda *a: None)
     monkeypatch.setattr(

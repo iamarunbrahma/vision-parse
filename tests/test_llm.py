@@ -1039,7 +1039,7 @@ def test_indra_slots_respect_budget_and_cleanup_on_partial_failure(monkeypatch):
         created.append((reader, pool))
         return reader
 
-    fake_indra = SimpleNamespace(__file__="/fake/indra_ocr/__init__.py", load=fake_load)
+    fake_indra = SimpleNamespace(load=fake_load)
     monkeypatch.setitem(sys.modules, "indra_ocr", fake_indra)
     monkeypatch.setattr("vision_parse.llm._resolve_indra_model_dir", lambda *a: None)
     monkeypatch.setattr(

@@ -311,38 +311,16 @@ class VisionParser:
                 )
 
                 if rev:
-                    raw = bitmap.to_numpy()
-                    # Fast 1ms memcpy for real PdfBitmap; fall back to to_pil() for mocked bitmaps
-                    if isinstance(getattr(raw, "ndim", None), int) and raw.ndim >= 2:
-                        return raw.copy(), None, None, False, printed_text
-                    pil_image = bitmap.to_pil()
-                    if getattr(bitmap, "mode", None) in ("RGBA", "RGBX", "L"):
-                        pil_image = pil_image.copy()
-                    return pil_image, None, None, False, printed_text
+                    # Fast 1ms memcpy
+                    return bitmap.to_numpy().copy(), None, None, False, printed_text
 
-                import numpy as np
-
-                raw = bitmap.to_numpy()
-                if isinstance(getattr(raw, "ndim", None), int) and raw.ndim >= 2:
-                    # Single 45 MB copy shared for encoding and picture cropping (no extra to_pil() copy)
-                    page_image = raw.copy()
-                    return (
-                        page_image,
-                        page_image,
-                        get_picture_boxes(page, bitmap),
-                        True,
-                        printed_text,
-                    )
-
-                pil_image = bitmap.to_pil()
-                if getattr(bitmap, "mode", None) in ("RGBA", "RGBX", "L"):
-                    pil_image = pil_image.copy()
-                page_image = np.array(raw, copy=True)
+                # Single 45 MB copy shared for encoding and picture cropping (no extra to_pil() copy)
+                page_image = bitmap.to_numpy().copy()
                 return (
-                    pil_image,
+                    page_image,
                     page_image,
                     get_picture_boxes(page, bitmap),
-                    False,
+                    True,
                     printed_text,
                 )
             finally:
@@ -351,30 +329,23 @@ class VisionParser:
                 page.close()
 
     def _encode_image(self, image_obj, is_bgr: bool = False) -> str:
-        """Encode a detached RGB/BGR array or PIL image outside _PDFIUM_LOCK without extra pixel copies."""
+        """Encode a detached RGB/BGR array outside _PDFIUM_LOCK without extra pixel copies."""
         import base64
         import io
 
-        if isinstance(getattr(image_obj, "ndim", None), int):
-            from PIL import Image
+        from PIL import Image
 
-            if not image_obj.flags.c_contiguous:
-                import numpy as np
-
-                image_obj = np.ascontiguousarray(image_obj)
-            height, width = image_obj.shape[:2]
-            channels = image_obj.shape[2] if image_obj.ndim == 3 else 1
-            if channels == 4:
-                mode, raw_mode = "RGBA", ("BGRA" if is_bgr else "RGBA")
-            elif channels == 3:
-                mode, raw_mode = "RGB", ("BGR" if is_bgr else "RGB")
-            else:
-                mode, raw_mode = "L", "L"
-            pil_image = Image.frombuffer(
-                mode, (width, height), image_obj, "raw", raw_mode, 0, 1
-            )
+        height, width = image_obj.shape[:2]
+        channels = image_obj.shape[2] if image_obj.ndim == 3 else 1
+        if channels == 4:
+            mode, raw_mode = "RGBA", ("BGRA" if is_bgr else "RGBA")
+        elif channels == 3:
+            mode, raw_mode = "RGB", ("BGR" if is_bgr else "RGB")
         else:
-            pil_image = image_obj
+            mode, raw_mode = "L", "L"
+        pil_image = Image.frombuffer(
+            mode, (width, height), image_obj, "raw", raw_mode, 0, 1
+        )
 
         buffer = io.BytesIO()
         try:
@@ -386,8 +357,7 @@ class VisionParser:
                     buffer.truncate()
                     image_format = "jpeg"
             if image_format == "jpeg":
-                mode = getattr(pil_image, "mode", "RGB")
-                if isinstance(mode, str) and mode != "RGB":
+                if pil_image.mode != "RGB":
                     pil_image = pil_image.convert("RGB")
                 pil_image.save(buffer, format="JPEG", quality=92)
             return base64.b64encode(buffer.getbuffer()).decode("ascii")
