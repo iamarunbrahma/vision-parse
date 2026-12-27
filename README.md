@@ -26,40 +26,6 @@ Vision Parse converts regular and scanned PDF pages into markdown, keeping text,
 - **Cloud APIs**: supports OpenAI, Azure OpenAI, Google Gemini, and Mistral OCR for complex layouts, handwriting, or math.
 - **Low overhead**: imports and models load on first use. Exiting a `with VisionParser() as parser:` block (or calling `unload()`) frees local models, evicts Ollama models from RAM/VRAM, and closes HTTP connections. See [Performance and Memory](https://vision-parse.arunbrahma.com/performance-and-memory).
 
-### What's new in v0.1.15
-
-- Python 3.14 support.
-- `with VisionParser(...) as parser:` now unloads Ollama and `paddleocr-vl` models on exit.
-- `glm-ocr` and `deepseek-ocr` keep Ollama's built-in temperature 0.
-- Invented picture links and `<img>` tags are stripped from Vision LLM output before real extracted images are appended.
-- `temperature` and `top_p` are omitted for Gemini, and for `gpt-6*` models unless `reasoning_effort="none"` is passed, and the default Azure API version is now `2025-04-01-preview`.
-- Docker builds exclude `.env` and `.venv` via `.dockerignore` and install PaddleOCR + Ollama when `MODEL_NAME=paddleocr-vl`.
-- `image_mode="url"` picture files now start with the PDF's file name (`<pdf name>_image_<page>_<number>.png`), so two PDFs converted in one folder keep their own pictures.
-- Conversions work in apps that have no stderr, and requests that can't succeed (a wrong key, a refusal) are sent once instead of three times.
-- A failing OpenAI or Azure request is sent again only by the OpenAI SDK (`OPENAI_MAX_RETRIES`, default 3), so a page is sent 4 times at most and no longer 12. Azure now takes `OPENAI_MAX_RETRIES` and `OPENAI_TIMEOUT` too.
-- `skip_failed_pages=True` leaves a page that fails as an empty string and converts the rest, with the reasons in the `failed_pages` of the returned list (`pages.failed_pages`). Without it, `error.finished_pages` holds every page that finished, including pages after the failed one when `enable_concurrency=True`.
-- When Ollama is not running, the error says so. It used to say that the model is not supported, or that it could not be downloaded.
-- `convert_pdf(pdf_path, image_dir="...")` saves the picture files of `image_mode="url"` in that folder instead of the working directory, so PDFs with the same file name can keep their own pictures.
-- An option that looks misspelled or misplaced, such as `enable_concurency=True` or `image_format="jpeg"` given to `VisionParser`, logs a warning with the likely fix when the parser is created. It used to fail only when a page was converted, and an Ollama model dropped it without a word.
-- When Gemini or Mistral answers a rate limit with a time to wait, the next try waits that long (up to 60 seconds) instead of a fixed 4 seconds.
-- A page that is over 8 MB as PNG, such as a noisy scan or a full-page photo, is sent as JPEG. This keeps a page under the 20 MB that Gemini takes in one request.
-- Warnings about a page that was cut short or came back empty name the page.
-- With `enable_concurrency=True` and no `num_workers`, at most 8 pages are converted at once. A server with many cores and no GPU used to convert half as many pages at once as it has cores, such as 48 on 96 cores.
-- With `detailed_extraction=True`, a page is no longer sent a second round of times when the provider gave no answer (an HTTP 5xx or 429, a time limit, a failed connection). A failing page is now sent as often as without it, such as 4 times on OpenAI instead of 8.
-- A picture is saved no finer than it is stored in the PDF (150 dpi at least). It used to be saved as fine as the page's `dpi`. A 600 x 400 photo of 65 KB used to become a 1600 x 1067 PNG of 2.1 MB at the default `dpi=400`; it is now a 600 x 400 PNG of about 0.4 MB. Figures made of drawings are still saved at the page's `dpi`.
-
-## Documentation
-
-Full documentation is hosted at **[vision-parse.arunbrahma.com](https://vision-parse.arunbrahma.com/)**, built from the Markdown and MDX files in [`docs/`](https://github.com/iamarunbrahma/vision-parse/tree/main/docs):
-
-- [Quickstart](https://vision-parse.arunbrahma.com/quickstart) - installation, first conversion, and provider switching
-- [Supported Models](https://vision-parse.arunbrahma.com/models) - download sizes, Python versions, licenses, and tradeoffs
-- [Model Configuration](https://vision-parse.arunbrahma.com/model_config) - Ollama, OpenAI, Azure OpenAI, Gemini, Mistral, Indra, and PaddleOCR-VL options
-- [Ollama Setup](https://vision-parse.arunbrahma.com/ollama_setup) & [Docker Setup](https://vision-parse.arunbrahma.com/docker_setup) - local server and container setup
-- [Performance and Memory](https://vision-parse.arunbrahma.com/performance-and-memory) - concurrency, JPEG encoding, and low-RAM/cgroup caps
-- [Untrusted PDFs](https://vision-parse.arunbrahma.com/untrusted-pdfs) - process isolation, timeouts, and HTML sanitization
-- [API Reference](https://vision-parse.arunbrahma.com/api-reference) & [FAQ](https://vision-parse.arunbrahma.com/faq) - signatures, exceptions, and tuning tips
-
 ## Getting Started
 
 ### Prerequisites
@@ -88,7 +54,7 @@ pip install 'vision-parse[openai]'
 pip install 'vision-parse[gemini]'
 ```
 
-Install PaddleOCR for research papers with equations (about 400 MB extra, Python 3.9 to 3.13):
+Install PaddleOCR for research papers with equations:
 
 ```bash
 pip install 'vision-parse[paddle]'
