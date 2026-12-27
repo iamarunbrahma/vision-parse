@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 [![Author: Arun Brahma](https://img.shields.io/badge/Author-Arun%20Brahma-purple)](https://github.com/iamarunbrahma)
 
-> Convert PDF documents into markdown using Vision LLMs and local OCR models.
+> Convert PDF documents into markdown using Vision LLMs and local OCR models - all with just a few lines of code.
 
 [Docs](https://vision-parse.arunbrahma.com/) |
 [Getting Started](#getting-started) |
@@ -20,30 +20,30 @@
 
 ## Overview
 
-Vision Parse converts regular and scanned PDF pages into markdown, keeping text, tables, headings, LaTeX equations, and embedded images. Current release: **v0.1.15**.
+Vision Parse converts PDF documents into markdown using Vision Language Models and local OCR engines:
 
-- **Local by default**: runs `indra-tiny` on the CPU with no Ollama or API key, plus optional `indra-ocr`, PaddleOCR-VL, and local Ollama vision models.
-- **Cloud APIs**: supports OpenAI, Azure OpenAI, Google Gemini, and Mistral OCR for complex layouts, handwriting, or math.
-- **Low overhead**: imports and models load on first use. Exiting a `with VisionParser() as parser:` block (or calling `unload()`) frees local models, evicts Ollama models from RAM/VRAM, and closes HTTP connections. See [Performance and Memory](https://vision-parse.arunbrahma.com/performance-and-memory).
+- **Scanned Document Processing**: Extracts text, tables, and LaTeX equations from regular and scanned PDF pages into clean markdown
+- **Advanced Content Formatting**: Preserves headings, tables, LaTeX equations, hyperlinks, and embedded images
+- **Multi-Provider Support**: Integrates with OpenAI, Azure OpenAI, Google Gemini, and Mistral OCR for complex layouts, handwriting, and math
+- **Local and Offline Models**: Runs `indra-tiny` on the CPU by default with no API key or Ollama required, plus optional `indra-ocr`, `paddleocr-vl`, and local Ollama vision models
 
 ## Getting Started
 
 ### Prerequisites
 
-- Python 3.9 to 3.14 (the default `indra-tiny` model requires Python 3.10 to 3.14, and up to 3.13 on Intel Macs)
-- On macOS, Python 3.13 needs macOS 13 or later, and Python 3.14 needs macOS 14 or later
-- Ollama (only for local Ollama models or PaddleOCR-VL)
-- An API key for OpenAI, Google Gemini, or Mistral (only if you use those providers)
+- Python 3.9 to 3.14 (default `indra-tiny` model requires Python 3.10+)
+- Ollama (only if you want to run local Ollama models or `paddleocr-vl`)
+- API key for OpenAI, Azure OpenAI, Google Gemini, or Mistral (only if you use cloud models)
 
 ### Installation
 
-Install the core package with pip:
+Install the core package with pip (Recommended):
 
 ```bash
 pip install vision-parse
 ```
 
-Install optional extras for OpenAI and Gemini:
+Install optional dependencies for OpenAI or Gemini:
 
 ```bash
 # Install both OpenAI and Gemini SDKs
@@ -58,9 +58,6 @@ Install PaddleOCR for research papers with equations:
 
 ```bash
 pip install 'vision-parse[paddle]'
-
-# On headless Linux servers without desktop libraries
-apt install libgl1 libglib2.0-0
 ```
 
 Install from source:
@@ -69,22 +66,19 @@ Install from source:
 pip install 'vision-parse[all] @ git+https://github.com/iamarunbrahma/vision-parse.git'
 ```
 
-### Ollama and Docker
+### Setting up Ollama and Docker (Optional)
 
-- Local Ollama setup: [Ollama Setup Guide](https://vision-parse.arunbrahma.com/ollama_setup)
-- Container setup: [Docker Setup Guide](https://vision-parse.arunbrahma.com/docker_setup)
-
-> [!NOTE]
-> Local Ollama vision models are slower than API providers and struggle on dense forms or complex multi-column tables. For heavy layouts, use `indra-tiny` (printed Latin text and tables), `paddleocr-vl` (research papers with math), or an API model like `gpt-6-luna` or `gemini-3.5-flash-lite`.
+- See the [Ollama Setup Guide](https://vision-parse.arunbrahma.com/ollama_setup) to run local vision models with Ollama.
+- See the [Docker Setup Guide](https://vision-parse.arunbrahma.com/docker_setup) to run Vision Parse with Docker.
 
 ## Usage
 
-### Basic usage (default local CPU model)
+### Basic Usage (Default Local CPU Model)
 
 ```python
 from vision_parse import VisionParser
 
-# indra-tiny runs on the CPU without Ollama or an API key
+# Runs indra-tiny on the CPU with no Ollama or API key required
 with VisionParser() as parser:
     markdown_pages = parser.convert_pdf("input_document.pdf")
 
@@ -92,69 +86,37 @@ for i, page_content in enumerate(markdown_pages):
     print(f"\n--- Page {i + 1} ---\n{page_content}")
 ```
 
-> [!IMPORTANT]
-> `indra-tiny` is fast and handles printed text and tables in English and other Latin-script languages. It cannot read equations, handwriting, or non-Latin scripts such as Hindi, Chinese, or Russian, and returns wrong characters instead of an error. Pick another model from [Supported Models](#supported-models) for those documents.
-
-### Ollama models
+### Local Models (Ollama and PaddleOCR-VL)
 
 ```python
 from vision_parse import PDFPageConfig, VisionParser
 
+# Local Ollama vision model
 with VisionParser(
     model_name="qwen3.5:2b-q4_K_M",
     page_config=PDFPageConfig(dpi=300, image_format="jpeg"),
     temperature=0.4,
     top_p=0.5,
-    image_mode="url",  # "url" saves PNGs in the current folder, "base64" embeds them, None omits them
+    image_mode="url",  # "url", "base64", or None
     detailed_extraction=False,
-    enable_concurrency=False,
-) as parser:
-    markdown_pages = parser.convert_pdf("input_document.pdf")
-# Exiting the with block calls unload() and evicts the model from Ollama memory right away
-```
-
-### PaddleOCR-VL for research papers
-
-```python
-from vision_parse import VisionParser
-
-# Requires pip install 'vision-parse[paddle]' and Ollama (2 GB download on first run)
-with VisionParser(model_name="paddleocr-vl") as parser:
-    markdown_pages = parser.convert_pdf("research_paper.pdf")
-```
-
-PaddleOCR detects titles, text, tables, and equations on each page, and the Ollama model reads each region. Extra keyword arguments pass through to [`PaddleOCRVL`](https://www.paddleocr.ai/latest/en/version3.x/pipeline_usage/PaddleOCR-VL.html) - for example, `markdown_ignore_labels=["header", "footer", "number"]` skips headers, footers, and page numbers.
-
-### Custom Ollama configuration
-
-```python
-from vision_parse import VisionParser
-
-custom_prompt = """
-Preserve markdown headings, bullet lists, and tables during extraction.
-"""
-
-with VisionParser(
-    model_name="qwen3.5:2b-q4_K_M",
-    temperature=0.7,
-    top_p=0.6,
-    num_ctx=16384,  # 8192 by default; lower values can truncate dense pages
-    image_mode="base64",
-    custom_prompt=custom_prompt,
-    detailed_extraction=True,
+    enable_concurrency=True,
+    num_workers=4,
     ollama_config={
         "OLLAMA_REQUEST_TIMEOUT": 240,
         "OLLAMA_KEEP_ALIVE": "10m",
     },
-    enable_concurrency=True,  # Start Ollama with OLLAMA_NUM_PARALLEL set to num_workers
-    num_workers=4,
 ) as parser:
     markdown_pages = parser.convert_pdf("input_document.pdf")
+
+# PaddleOCR-VL for research papers with equations (requires vision-parse[paddle] and Ollama)
+with VisionParser(model_name="paddleocr-vl") as parser:
+    markdown_pages = parser.convert_pdf("research_paper.pdf")
 ```
 
-See the [FAQ](https://vision-parse.arunbrahma.com/faq) for latency and accuracy tips on local models.
+> [!TIP]
+> See the [FAQ](https://vision-parse.arunbrahma.com/faq) for tuning local models and [Performance and Memory](https://vision-parse.arunbrahma.com/performance-and-memory) for concurrency and memory tips.
 
-### API models (OpenAI, Azure OpenAI, Gemini, Mistral)
+### API Models (OpenAI, Azure OpenAI, Gemini, Mistral)
 
 ```python
 from vision_parse import VisionParser
@@ -204,110 +166,55 @@ with VisionParser(
     pages = parser.convert_pdf("input_document.pdf")
 ```
 
-If a page fails, `convert_pdf` raises `VisionParserError`. Any pages converted before the failure are available in `error.converted_pages`, and every page that finished, by page number, in `error.finished_pages`. Pass `skip_failed_pages=True` to leave a failed page as an empty string and convert the rest; the returned list then gives the reason for each in `pages.failed_pages`.
-
-With `image_mode="url"`, the picture files go to the working directory. Pass `image_dir` to choose another folder, for example one per PDF:
-
-```python
-pages = parser.convert_pdf("input_document.pdf", image_dir="input_document_pictures")
-```
-
-`convert_pdf` blocks until the whole PDF is done. In an async app such as FastAPI, run it in a thread so other requests are still served:
-
-```python
-pages = await asyncio.to_thread(parser.convert_pdf, "input_document.pdf")
-```
-
-### PDFs from untrusted uploads
-
-A small crafted PDF can keep PDFium busy for hours or exhaust memory, blocking other conversions in the same process. A timeout around `convert_pdf` inside the same process cannot interrupt PDFium mid-render. If your app accepts uploads, convert each PDF in a spawned child process and kill that process on timeout:
-
-```python
-from multiprocessing import get_context
-from vision_parse import VisionParser
-
-
-def convert(pdf_path, sender):
-    with VisionParser() as parser:
-        sender.send(parser.convert_pdf(pdf_path))
-
-
-def convert_upload(pdf_path, seconds=120):
-    context = get_context("spawn")
-    receiver, sender = context.Pipe(duplex=False)
-    process = context.Process(target=convert, args=(pdf_path, sender))
-    process.start()
-    sender.close()
-    try:
-        if not receiver.poll(seconds):
-            raise TimeoutError("The PDF took too long")
-        return receiver.recv()  # EOFError if the process crashed or ran out of memory
-    finally:
-        process.join(1)
-        process.kill()
-        process.join()
-
-
-if __name__ == "__main__":
-    markdown_pages = convert_upload("upload.pdf")
-```
-
-Cap container memory as well, such as `docker run --memory 4g`.
-
-Vision Parse strips picture links and `<img>` tags that a vision model invents in its answer, but this is not a full sanitizer. Before showing markdown from untrusted uploads in a browser, pass it through an HTML sanitizer and block external images. See [Untrusted PDFs](https://vision-parse.arunbrahma.com/untrusted-pdfs) and the upload demo in [docs/examples/gradio_app.py](https://github.com/iamarunbrahma/vision-parse/blob/main/docs/examples/gradio_app.py).
+> [!TIP]
+> See the [Docs](https://vision-parse.arunbrahma.com/) for image extraction directories, partial failure handling, async usage, and untrusted PDF isolation.
 
 ## Supported Models
 
-| Model Name | Provider | Notes |
-|:---|:---|:---|
-| `indra-tiny` | Indra OCR | Default. Fastest, runs on CPU, 1 MB download. Printed text and tables in Latin script, no equations |
-| `indra-ocr` | Indra OCR | Handwriting and 80+ languages, 114 MB download. Misses many longer equations. See license note below |
-| `gpt-6-luna` | OpenAI | Lower-cost OpenAI model for mixed layouts |
-| `gpt-6.1-terra` | OpenAI | Complex layouts, dense tables, and math |
-| `gemini-3.5-flash-lite` | Google | Lower-cost Gemini model |
-| `gemini-3.6-flash` | Google | Complex layouts, dense tables, and math |
-| `mistral-ocr-latest` | Mistral | Dedicated OCR API, priced per page |
-| `qwen3.5:2b-q4_K_M` | Ollama | Good for equations and headings, weaker on forms and dense tables, 1.9 GB download |
-| `qwen3.5:4b-q4_K_M` | Ollama | More accurate than 2B, slower, 3.3 GB download |
-| `glm-ocr` | Ollama | 0.9B OCR model; reads text and numbers well, sometimes omits heading marks or table headers, and can leave out a page's title, letterhead or date, 2.7 GB download |
-| `deepseek-ocr` / `deepseek-ocr:3b` | Ollama | 3B OCR model; good for text and equations, unreliable on tables and forms, 6.7 GB download |
-| `paddleocr-vl` | PaddleOCR + Ollama | Strongest local option for research papers with equations and tables; logs a warning if a dense form truncates. Needs `vision-parse[paddle]`, 2 GB download |
-| `gemma4:e4b` | Ollama | Good for plain text, weaker on tables with empty cells, 6.6 to 9.5 GB download |
+| Model Name | Provider |
+|:---|:---|
+| `indra-tiny` (default) | Indra OCR |
+| `indra-ocr` | Indra OCR |
+| `gpt-6-luna` | OpenAI |
+| `gpt-6.1-terra` | OpenAI |
+| `gemini-3.5-flash-lite` | Google |
+| `gemini-3.6-flash` | Google |
+| `mistral-ocr-latest` | Mistral |
+| `qwen3.5:2b-q4_K_M` | Ollama |
+| `qwen3.5:4b-q4_K_M` | Ollama |
+| `glm-ocr` | Ollama |
+| `deepseek-ocr` / `deepseek-ocr:3b` | Ollama |
+| `paddleocr-vl` | PaddleOCR + Ollama |
+| `gemma4:e4b` | Ollama |
 
-Any other vision model pulled into Ollama works automatically via model discovery. Legacy `gpt-4o` and `gpt-4o-mini` are also still in `SUPPORTED_MODELS` (OpenAI switches them off on 14 January 2027; Azure OpenAI keeps them longer).
-
-OCR-only models (`indra-tiny`, `indra-ocr`, `paddleocr-vl`, `mistral-ocr-latest`, `glm-ocr`, `deepseek-ocr`, and `deepseek-ocr:3b`) ignore `custom_prompt`, `detailed_extraction`, `temperature`, and `top_p` (`glm-ocr` and `deepseek-ocr` run with Ollama's built-in temperature 0). Gemini also ignores `temperature` and `top_p`, and `gpt-6*` models omit them when `reasoning_effort` is set to anything other than `"none"`. Indra and PaddleOCR output tables as HTML.
-
-See [Supported Models](https://vision-parse.arunbrahma.com/models) for Python version limits, licenses, and model options.
-
-> [!IMPORTANT]
-> `indra-ocr` uses [its own license](https://huggingface.co/datalab-to/indra-ocr/blob/main/LICENSE): free for research and personal use, not for companies with more than $5 million in revenue or funding, or for products competing with Datalab. `indra-tiny` is under Apache 2.0.
+Any other vision model pulled into Ollama is discovered automatically. See [Supported Models](https://vision-parse.arunbrahma.com/models) for details, download sizes, and model licenses.
 
 ## Customization Parameters
 
 | Parameter | Description | Type |
 |:---|:---|:---|
-| `page_config` | `PDFPageConfig(dpi=400, include_annotations=True, image_format="png")`. `indra` and `paddle` default to 200 DPI; set `image_format="jpeg"` for faster API/Ollama encoding | `PDFPageConfig` |
+| `page_config` | PDF rendering settings (`dpi`, `include_annotations`, `image_format`) | `PDFPageConfig` |
 | `model_name` | Model to run (defaults to `"indra-tiny"`) | `str` |
-| `api_key` | API key for OpenAI, Gemini, or Mistral (falls back to provider environment variables such as `OPENAI_API_KEY`, `GEMINI_API_KEY` / `GOOGLE_API_KEY`, `MISTRAL_API_KEY`, or `AZURE_OPENAI_API_KEY`) | `str` |
-| `temperature` | Sampling temperature for general Ollama and OpenAI vision models (defaults to `0.7`; omitted for OCR-only models, Gemini, and `gpt-6*` unless `reasoning_effort="none"` is passed) | `float` |
-| `top_p` | Nucleus sampling parameter (defaults to `0.7`; omitted in the same cases as `temperature`) | `float` |
-| `custom_prompt` | Extra instructions appended to the default prompt (ignored by OCR-only models) | `str` |
+| `api_key` | API key for OpenAI, Azure OpenAI, Gemini, or Mistral | `str` |
+| `temperature` | Sampling temperature for general vision models (defaults to `0.7`) | `float` |
+| `top_p` | Nucleus sampling parameter for general vision models (defaults to `0.7`) | `float` |
+| `custom_prompt` | Extra instructions appended to the default prompt | `str` |
 | `ollama_config` | Ollama host, timeout, and keep-alive settings | `dict` |
 | `openai_config` | OpenAI or Azure OpenAI settings | `dict` |
 | `gemini_config` | Arguments forwarded to `genai.Client` | `dict` |
-| `image_mode` | `"url"` saves pictures as `<pdf name>_image_<page>_<number>.png` in the working directory, or in the `image_dir` given to `convert_pdf`, and links them; `"base64"` embeds data URIs; `None` (default) skips pictures. A picture is saved no finer than it is stored in the PDF (150 dpi at least), so a higher `dpi` does not make its file larger | `str` |
-| `detailed_extraction` | Two-pass extraction that inspects page layout before writing markdown (ignored by OCR-only models) | `bool` |
-| `enable_concurrency` | Process multiple pages in parallel (automatically bounded by available RAM for local models) | `bool` |
-| `num_workers` | Maximum pages processed at once when `enable_concurrency=True` (auto-detected from CPU/GPU and RAM when `None`, 8 at most) | `int` |
-| `skip_failed_pages` | Leave a page that fails as an empty string and convert the rest, instead of raising `VisionParserError` (defaults to `False`; the reasons are in `pages.failed_pages`, on the list that `convert_pdf` returns) | `bool` |
-| `**kwargs` | Provider-specific options forwarded to `indra_ocr.load`, `PaddleOCRVL`, Ollama `options`, OpenAI chat completions, Gemini `GenerateContentConfig`, or the Mistral OCR payload. A name that looks like a misspelled or misplaced Vision Parse option logs a warning | `Any` |
+| `image_mode` | `"url"` saves extracted images, `"base64"` embeds data URIs, `None` skips images | `str` |
+| `detailed_extraction` | Two-pass extraction for complex layouts with tables and equations | `bool` |
+| `enable_concurrency` | Process multiple pages in parallel | `bool` |
+| `num_workers` | Maximum pages processed at once when concurrency is enabled | `int` |
+| `skip_failed_pages` | Skip failed pages instead of stopping the conversion | `bool` |
+| `**kwargs` | Extra provider-specific model options | `Any` |
 
-See [Model Configuration](https://vision-parse.arunbrahma.com/model_config) for provider options and [API Reference](https://vision-parse.arunbrahma.com/api-reference) for full signatures and exceptions.
+> [!TIP]
+> See [Model Configuration](https://vision-parse.arunbrahma.com/model_config) for provider options and [API Reference](https://vision-parse.arunbrahma.com/api-reference) for full signatures and exceptions.
 
 ## Benchmarks
 
-I benchmarked Vision Parse against MarkItDown and Nougat on 100 machine learning papers from arXiv. Because there was no existing ground truth dataset for this task, I used the Marker library to generate the reference markdown.
+I benchmarked Vision Parse against MarkItDown and Nougat on 100 machine learning papers from arXiv, using the Marker library to generate the reference markdown.
 
 ### Results
 
@@ -320,35 +227,33 @@ I benchmarked Vision Parse against MarkItDown and Nougat on 100 machine learning
 > [!NOTE]
 > These scores used `gpt-4o` with the settings in `benchmarks/scoring.py`. Results vary by model and settings.
 
-The scripts in `benchmarks` use a one-page sample PDF and run each parser three times:
+One-page sample PDF benchmarks (3 runs per parser):
 
 | Parser | Accuracy Score | Details |
 |:-------:|:---------------:|:-------:|
-| Vision Parse with `gpt-4o` | 88% | [January 2025](https://github.com/iamarunbrahma/vision-parse/blob/main/benchmarks/benchmark_results.md), `scoring.py` now uses `gpt-6-luna` |
+| Vision Parse with `gpt-4o` | 88% | [January 2025](https://github.com/iamarunbrahma/vision-parse/blob/main/benchmarks/benchmark_results.md) |
 | Vision Parse with `deepseek-ocr:3b` (local) | 81% | [December 2026](https://github.com/iamarunbrahma/vision-parse/blob/main/benchmarks/benchmark_results_deepseek_ocr.md) |
-| MarkItDown | 52% | The same in both |
+| MarkItDown | 52% | Same in both |
 
 ### Run Your Own Benchmarks
 
-Run `scoring.py` (OpenAI) or `scoring_deepseek_ocr.py` (local, needs [Ollama](https://vision-parse.arunbrahma.com/ollama_setup) and downloads 6.7 GB) to compare Vision Parse and MarkItDown on your own PDFs.
-
-1. Install packages from requirements.txt:
+1. Install packages from `benchmarks/requirements.txt`:
 ```bash
 pip install --no-cache-dir -r benchmarks/requirements.txt
 ```
 
 2. Run the benchmark script:
 ```bash
-# Change `pdf_path` to your pdf file path and `benchmark_results_path` to your desired output path
+# OpenAI benchmark
 python benchmarks/scoring.py
 
-# Or with DeepSeek-OCR in Ollama, where the output path is `results_path`
+# Local DeepSeek-OCR benchmark (via Ollama)
 python benchmarks/scoring_deepseek_ocr.py
 ```
 
 ## Contributing
 
-Contributions are welcome. Read [CONTRIBUTING.md](https://github.com/iamarunbrahma/vision-parse/blob/main/CONTRIBUTING.md) for environment setup, formatting checks, and the pull request workflow.
+Contributions are welcome. Read [CONTRIBUTING.md](https://github.com/iamarunbrahma/vision-parse/blob/main/CONTRIBUTING.md) for environment setup, code style checks, and the pull request workflow.
 
 ## License
 
