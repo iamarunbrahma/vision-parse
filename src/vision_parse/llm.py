@@ -245,7 +245,7 @@ def _require_package(module_name: str, error_message: str) -> None:
         raise ImportError(error_message)
 
 
-def _resolve_indra_model_dir(indra_ocr, variant: str, kwargs: dict) -> str | None:
+def _resolve_indra_model_dir(variant: str, kwargs: dict) -> str | None:
     """Locate a cached Indra model snapshot without importing huggingface_hub."""
     if "path" in kwargs or os.environ.get("INDRA_OCR_MODEL_DIR"):
         return None
@@ -337,8 +337,6 @@ def _estimate_local_model_bytes(
 
 def _shutdown_indra_reader(reader) -> None:
     """Shut down OrtOCR's internal ThreadPoolExecutor so worker threads don't linger."""
-    if reader is None:
-        return
     pool = getattr(getattr(reader, "ocr", None), "pool", None)
     shutdown = getattr(pool, "shutdown", None)
     if callable(shutdown):
@@ -349,8 +347,6 @@ def _shutdown_indra_reader(reader) -> None:
 
 
 def _close_ollama_sync_client(client) -> None:
-    if client is None:
-        return
     http_client = getattr(client, "__dict__", {}).get("_client")
     close = getattr(http_client, "close", None)
     if callable(close):
@@ -361,8 +357,6 @@ def _close_ollama_sync_client(client) -> None:
 
 
 async def _close_ollama_async_client(client) -> None:
-    if client is None:
-        return
     http_client = getattr(client, "__dict__", {}).get("_client")
     aclose = getattr(http_client, "aclose", None)
     if callable(aclose):
@@ -396,9 +390,8 @@ class _SessionContext:
 
             self._client = httpx.AsyncClient(timeout=240.0)
 
-        if self._client is not None:
-            self._var = llm._get_session_var()
-            self._token = self._var.set(self._client)
+        self._var = llm._get_session_var()
+        self._token = self._var.set(self._client)
         return self._client
 
     async def __aexit__(self, *exc):
@@ -849,7 +842,7 @@ class LLM:
         if threads is not None and "threads" not in self.kwargs:
             load_kwargs["threads"] = threads
 
-        cached_path = _resolve_indra_model_dir(indra_ocr, variant, load_kwargs)
+        cached_path = _resolve_indra_model_dir(variant, load_kwargs)
         if cached_path is not None:
             load_kwargs["path"] = cached_path
 

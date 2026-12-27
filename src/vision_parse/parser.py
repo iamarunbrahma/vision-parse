@@ -289,7 +289,7 @@ class VisionParser:
                 textpage.close()
         except Exception:
             return ""
-        return text if isinstance(text, str) and "![" in text else ""
+        return text if "![" in text else ""
 
     def _render_page_for_api(self, pdf_document, page_number: int, stop: Event):
         """Render a PDF page under _PDFIUM_LOCK and detach pixel buffers quickly."""
@@ -887,7 +887,6 @@ class VisionParser:
 
         import asyncio
 
-        has_running_loop = False
         try:
             asyncio.get_running_loop()
             has_running_loop = True

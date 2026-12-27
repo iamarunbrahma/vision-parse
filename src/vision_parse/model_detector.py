@@ -1,4 +1,4 @@
-from typing import Dict, Set, Any
+from typing import Set, Any
 import logging
 
 _logger = logging.getLogger(__name__)
@@ -7,19 +7,6 @@ _logger = logging.getLogger(__name__)
 class ModelDetector:
     def __init__(self, client: Any) -> None:
         self._client = client
-        self._vision_cache: Dict[str, bool] = {}
-
-    def is_vision_capable(self, model_name: str) -> bool:
-        if model_name in self._vision_cache:
-            return self._vision_cache[model_name]
-
-        try:
-            result = self._detect_vision_capability(model_name)
-            self._vision_cache[model_name] = result
-            return result
-        except Exception as e:
-            _logger.warning(f"Failed to detect capabilities for {model_name}: {e}")
-            return False
 
     def get_vision_models(self) -> Set[str]:
         vision_models = set()
@@ -38,7 +25,7 @@ class ModelDetector:
 
         return vision_models
 
-    def _detect_vision_capability(self, model_name: str) -> bool:
+    def is_vision_capable(self, model_name: str) -> bool:
         try:
             response = self._client.show(model_name)
 
