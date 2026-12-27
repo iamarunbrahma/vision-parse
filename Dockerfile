@@ -27,7 +27,7 @@ WORKDIR /app
 COPY . .
 
 # Install vision-parse with all optional dependencies, and what the example app needs.
-# PaddleOCR is about 400 MB, so it is added only for its own model.
+# PaddleOCR is large, so it is added only for its own model.
 RUN case "$MODEL_NAME" in \
     "paddleocr-vl") extras="all,paddle" ;; \
     *) extras="all" ;; \

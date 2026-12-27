@@ -40,6 +40,15 @@ sudo apt-get update
 sudo apt-get install -y nvidia-container-toolkit
 ```
 
+## Get the project files
+
+The `Dockerfile` and `docker-compose.yml` are in the GitHub repository. Run the commands below from its folder:
+
+```bash
+git clone https://github.com/iamarunbrahma/vision-parse.git
+cd vision-parse
+```
+
 ## Configure environment variables
 
 Export the model name and any API keys you need:

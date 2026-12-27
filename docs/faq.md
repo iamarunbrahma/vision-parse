@@ -34,7 +34,7 @@ Vision Parse reads available system RAM and Linux cgroup limits in Docker or Kub
 
 ## Which models ignore `custom_prompt`, `detailed_extraction`, `temperature`, or `top_p`?
 
-OCR-only models (`indra-tiny`, `indra-ocr`, `glm-ocr`, `deepseek-ocr`, `deepseek-ocr:3b`, `mistral-ocr-latest`, and `paddleocr-vl`) use fixed prompts or dedicated OCR pipelines. They log a warning and ignore `custom_prompt`, `detailed_extraction`, `temperature`, and `top_p` (`glm-ocr` and `deepseek-ocr` keep Ollama's built-in temperature 0).
+OCR-only models (`indra-tiny`, `indra-ocr`, `glm-ocr`, `deepseek-ocr`, `deepseek-ocr:3b`, `mistral-ocr-latest`, and `paddleocr-vl`) use fixed prompts or dedicated OCR pipelines. They ignore `custom_prompt` and `detailed_extraction` (with a logged warning), and `temperature` and `top_p` (without one; `glm-ocr` and `deepseek-ocr` keep Ollama's built-in temperature 0).
 
 Google Gemini models (`gemini-3.5-flash-lite`, `gemini-3.6-flash`) also ignore `temperature` and `top_p` (not sent), and OpenAI `gpt-6*` models omit them unless `reasoning_effort="none"` is passed.
 

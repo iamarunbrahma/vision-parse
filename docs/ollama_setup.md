@@ -23,7 +23,7 @@ Download or install from [ollama.com/download/windows](https://ollama.com/downlo
 
 ## 2. Start the server and pull a vision model
 
-Start the Ollama server (on macOS and Windows, the Ollama app runs it in the background) and pull your model:
+Start the Ollama server and pull your model. The Ollama desktop app runs the server in the background, so skip `ollama serve` if you use the app. `brew install ollama` does not include the app:
 
 ```bash
 ollama serve

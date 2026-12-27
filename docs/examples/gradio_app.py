@@ -103,7 +103,13 @@ if __name__ == "__main__":
             primary_hue=gr.themes.colors.indigo,
             secondary_hue=gr.themes.colors.slate,
             neutral_hue=gr.themes.colors.slate,
-            font=["Source Sans Pro", "ui-sans-serif", "system-ui", "sans-serif"],
+            # As plain text, the first name makes Gradio 6 crash when it compares themes
+            font=[
+                gr.themes.Font("Source Sans Pro"),
+                "ui-sans-serif",
+                "system-ui",
+                "sans-serif",
+            ],
         ),
         css=CSS,
     )
