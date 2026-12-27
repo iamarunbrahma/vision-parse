@@ -41,8 +41,6 @@ OLLAMA_SOURCES: dict[str, str] = {
 # Approximate RAM/VRAM footprint (MB) for local models (weights + runtime overhead).
 # Used to keep concurrency and keep-alive safe on low-RAM machines.
 LOCAL_MODEL_MEMORY_MB: dict[str, int] = {
-    "indra-tiny": 400,
-    "indra-ocr": 1200,
     "paddleocr-vl": 3500,
     "qwen3.5:2b-q4_K_M": 3000,
     "glm-ocr": 4000,
