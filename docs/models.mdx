@@ -35,7 +35,7 @@ Both models run in-process on CPU via ONNX Runtime without Ollama or network cal
 - `indra-ocr` uses [Datalab's license](https://huggingface.co/datalab-to/indra-ocr/blob/main/LICENSE): free for research and personal use, not for companies with more than $5 million in revenue or funding, or for products competing with Datalab.
 
 <Warning>
-`indra-tiny` outputs wrong characters rather than raising an error on equations, handwriting, or non-Latin scripts (Hindi, Chinese, Arabic, Russian, etc.). Switch to `indra-ocr`, `paddleocr-vl`, Ollama, or a cloud Vision model for those documents.
+`indra-tiny` outputs wrong characters rather than raising an error on equations, handwriting, or non-Latin scripts (Hindi, Chinese, Arabic, Russian, etc.). Switch to `indra-ocr`, `paddleocr-vl`, a local vision model in Ollama, or a cloud Vision model for those documents.
 </Warning>
 
 Both Indra models keep headers, footers, and page numbers by default (`furniture=True`). Pass `furniture=False` to drop them:
