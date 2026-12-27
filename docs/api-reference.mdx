@@ -123,7 +123,7 @@ Includes `model_dump() -> dict` returning `{"dpi": ..., "include_annotations": .
 | `VisionParserError` | Conversion failed on a page or document; inspect `err.converted_pages` (`list[str]`) for pages completed before the failure, `err.finished_pages` (`dict[int, str]`, by page number from 1) for every completed page, and `err.failed_pages` (`dict[int, str]`, by page number from 1) for failure reasons |
 | `UnsupportedFileError` | Input path does not end with `.pdf` |
 | `UnsupportedModelError` | `model_name` is not in `SUPPORTED_MODELS` and was not found as a vision model in Ollama, or Ollama could not be reached to check |
-| `LLMError` | Missing provider configuration/API key, failed model download/load, or failed model API/OCR call |
+| `LLMError` | Raised by `VisionParser(...)` when the Mistral API key or the Azure OpenAI endpoint or key is missing. A model that fails to download, load, or answer during `convert_pdf()` raises `VisionParserError` instead, with the `LLMError` in `err.__cause__` |
 | `ImageExtractionError` | Picture cropping or encoding failed (logged as a warning by `VisionParser`, raised directly when calling `ImageData` helpers) |
 
 Vision Parse also raises standard Python exceptions: `FileNotFoundError` (missing PDF), `TypeError` (invalid `page_config`, `num_workers`, or `model_name` type), `ValueError` (invalid `dpi`, `image_format`, `image_mode`, `image_dir` without `image_mode="url"`, `num_workers < 1` with concurrency enabled, or setting both `detailed_extraction=True` and `extraction_complexity=True`), and `ImportError` (missing provider extra such as `vision-parse[openai]`, `vision-parse[gemini]`, `vision-parse[paddle]`, or `indra-ocr`).

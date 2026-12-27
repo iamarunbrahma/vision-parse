@@ -63,7 +63,7 @@ with VisionParser(
 
 ## OCR-only models vs general Vision LLMs
 
-OCR-only models (`indra-tiny`, `indra-ocr`, `glm-ocr`, `deepseek-ocr`, `deepseek-ocr:3b`, `mistral-ocr-latest`, and `paddleocr-vl`) use fixed prompts or dedicated OCR pipelines. They log a warning and ignore `custom_prompt`, `detailed_extraction`, `temperature`, and `top_p` (`glm-ocr` and `deepseek-ocr` run with Ollama's built-in temperature 0). Gemini also ignores `temperature` and `top_p`, and `gpt-6*` models omit them when `reasoning_effort` is set to anything other than `"none"`.
+OCR-only models (`indra-tiny`, `indra-ocr`, `glm-ocr`, `deepseek-ocr`, `deepseek-ocr:3b`, `mistral-ocr-latest`, and `paddleocr-vl`) use fixed prompts or dedicated OCR pipelines. They ignore `custom_prompt` and `detailed_extraction` (with a logged warning), and `temperature` and `top_p` (without one; `glm-ocr` and `deepseek-ocr` run with Ollama's built-in temperature 0). Gemini also ignores `temperature` and `top_p`, and `gpt-6*` models omit them unless you pass `reasoning_effort="none"`.
 
 Indra and PaddleOCR return tables as HTML (`<table>`, `<tr>`, `<td>`); general Vision LLMs return pipe-delimited markdown tables. Vision Parse also strips invented picture links and `<img>` tags from Vision LLM output before appending any extracted images when `image_mode` is set.
 

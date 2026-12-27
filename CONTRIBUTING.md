@@ -30,7 +30,7 @@
    ```bash
    uv sync --extra dev --extra all && source .venv/bin/activate
    ```
-   Add `--extra paddle` if you are working on `paddleocr-vl` (Python 3.9 to 3.13, about 400 MB extra).
+   Add `--extra paddle` if you are working on `paddleocr-vl`.
 
 ## Workflow
 
