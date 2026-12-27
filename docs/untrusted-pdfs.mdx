@@ -3,7 +3,7 @@ title: "Untrusted PDFs"
 description: "Isolate user-uploaded PDFs in spawned child processes with hard timeouts and memory limits."
 ---
 
-A small crafted PDF can keep PDFium busy for hours or allocate gigabytes while rasterizing. Because PDFium runs native C code, a Python timeout inside the same process cannot interrupt a stuck render, and the shared `_PDFIUM_LOCK` blocks other conversions in that process until it finishes.
+A small crafted PDF can keep PDFium busy for hours or allocate gigabytes while rasterizing. Because PDFium runs native C code, a Python timeout inside the same process cannot interrupt a stuck render, and PDFium's shared lock blocks other conversions in that process until it finishes.
 
 ## Isolate each upload in a spawned process
 
